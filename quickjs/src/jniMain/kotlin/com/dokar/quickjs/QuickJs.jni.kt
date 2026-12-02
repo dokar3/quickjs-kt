@@ -324,7 +324,7 @@ actual class QuickJs private constructor(
             globals = initGlobals(
                 runtime,
                 interruptState,
-                arrayOf(Unit::class.java, UByteArray::class.java),
+                preloadedClasses,
                 moduleLoader != null,
             )
         } catch (error: Throwable) {
@@ -1220,6 +1220,11 @@ actual class QuickJs private constructor(
     }
 
     actual companion object {
+        private val preloadedClasses: Array<Class<*>> = arrayOf(
+            Unit::class.java,
+            UByteArray::class.java,
+        )
+
         init {
             NativeLibraryLoader.loadLibrary("quickjs")
         }

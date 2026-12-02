@@ -6,9 +6,13 @@
 
 jclass cls_unit(JNIEnv *env);
 
+int has_cls_unit(void);
+
 void set_cls_unit(JNIEnv *env, jclass cls);
 
 jclass cls_ubyte_array(JNIEnv *env);
+
+int has_cls_ubyte_array(void);
 
 void set_cls_ubyte_array(JNIEnv *env, jclass cls);
 
