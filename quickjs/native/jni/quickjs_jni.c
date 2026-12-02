@@ -65,10 +65,6 @@ static void release_failed_globals_init(JNIEnv *env,
     }
 
     pthread_mutex_destroy(&globals->js_mutex);
-    clear_java_vm_cache();
-    if (get_qjs_instance_count() <= 0) {
-        clear_jni_refs_cache(env);
-    }
     free(globals);
 }
 
@@ -101,18 +97,35 @@ JNIEXPORT jlong JNICALL Java_com_dokar_quickjs_QuickJs_initGlobals(JNIEnv *env,
 
     cache_java_vm(env);
 
-    jclass cls_unit = (*env)->GetObjectArrayElement(env, classes, 0);
-    set_cls_unit(env, cls_unit);
-    (*env)->DeleteLocalRef(env, cls_unit);
-    jclass cls_ubyte_array = (*env)->GetObjectArrayElement(env, classes, 1);
-    set_cls_ubyte_array(env, cls_ubyte_array);
-    (*env)->DeleteLocalRef(env, cls_ubyte_array);
+    if (!has_cls_unit()) {
+        jclass cls_unit = (*env)->GetObjectArrayElement(env, classes, 0);
+        if (!(*env)->ExceptionCheck(env)) {
+            set_cls_unit(env, cls_unit);
+        }
+        if (cls_unit != NULL) {
+            (*env)->DeleteLocalRef(env, cls_unit);
+        }
+    }
+    if (!(*env)->ExceptionCheck(env) && !has_cls_ubyte_array()) {
+        jclass cls_ubyte_array = (*env)->GetObjectArrayElement(env, classes, 1);
+        if (!(*env)->ExceptionCheck(env)) {
+            set_cls_ubyte_array(env, cls_ubyte_array);
+        }
+        if (cls_ubyte_array != NULL) {
+            (*env)->DeleteLocalRef(env, cls_ubyte_array);
+        }
+    }
 
     jthrowable class_exception = try_catch_java_exceptions(env);
     if (class_exception != NULL) {
         release_failed_globals_init(env, NULL, globals);
         (*env)->Throw(env, class_exception);
         (*env)->DeleteLocalRef(env, class_exception);
+        return 0;
+    }
+    if (!has_cls_unit() || !has_cls_ubyte_array()) {
+        release_failed_globals_init(env, NULL, globals);
+        jni_throw_qjs_exception(env, "Cannot cache required JNI classes.");
         return 0;
     }
 
@@ -265,12 +278,6 @@ Java_com_dokar_quickjs_QuickJs_releaseGlobals(JNIEnv *env, jobject this, jlong c
 
     // Destroy js mutex
     pthread_mutex_destroy(&globals->js_mutex);
-
-    // Clear Env, class, methodId, fieldId
-    clear_java_vm_cache();
-    if (get_qjs_instance_count() <= 0) {
-        clear_jni_refs_cache(env);
-    }
 
     // Free the globals struct
     free(globals);

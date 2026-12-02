@@ -300,6 +300,7 @@ function generateHeader() {
     const name = srcClassName(className);
     const defs = [`jclass ${name}(JNIEnv *env);`];
     if (requireSetter === true) {
+      defs.push(`int has_${name}(void);`);
       defs.push(`void set_${name}(JNIEnv *env, jclass cls);`);
     }
     return acc.concat(defs);
@@ -367,25 +368,26 @@ function generateSource() {
 
     if (requireSetter === true) {
       return acc.concat([
+        `int has_${name}(void) {
+    return __atomic_load_n(&_${name}, __ATOMIC_ACQUIRE) != NULL;
+}`,
         `jclass ${name}(JNIEnv *env) {
-    if (_${name} == NULL) {
+    jclass cached = __atomic_load_n(&_${name}, __ATOMIC_ACQUIRE);
+    if (cached == NULL) {
         jclass cls = (*env)->FindClass(env, "java/lang/IllegalStateException");
-        (*env)->ThrowNew(env, cls, "Global class reference for '${className}' is not initialized. Ensure set_${name} is called.");
-        (*env)->DeleteLocalRef(env, cls);
+        if (cls != NULL) {
+            (*env)->ThrowNew(env, cls, "Global class reference for '${className}' is not initialized. Ensure set_${name} is called.");
+            (*env)->DeleteLocalRef(env, cls);
+        }
         return NULL;
     }
-    return _${name};
+    return cached;
 }`,
       ]);
     } else {
       return acc.concat([
         `jclass ${name}(JNIEnv *env) {
-    if (_${name} == NULL) {
-        jclass cls = (*env)->FindClass(env, "${className}");
-        _${name} = (*env)->NewGlobalRef(env, cls);
-        (*env)->DeleteLocalRef(env, cls);
-    }
-    return _${name};
+    return get_or_cache_class(env, &_${name}, "${className}");
 }`,
       ]);
     }
@@ -394,11 +396,7 @@ function generateSource() {
   const classClearStatements = JNI_REFS.reduce((acc, item) => {
     const { className } = item;
     const name = srcClassName(className);
-    return acc.concat([
-      `if (_${name} != NULL) {
-        (*env)->DeleteGlobalRef(env, _${name});
-    }`,
-    ]);
+    return acc.concat([`delete_cached_class(env, &_${name});`]);
   }, []);
 
   const methodDeclarations = JNI_REFS.reduce((acc, item) => {
@@ -414,6 +412,19 @@ function generateSource() {
     );
   }, []);
 
+  const methodClearStatements = JNI_REFS.reduce((acc, item) => {
+    const { className, methods } = item;
+    if (methods == null) {
+      return acc;
+    }
+    return acc.concat(
+      methods.map((method) => {
+        const name = srcMethodName(className, method.name, method.alias);
+        return `__atomic_store_n(&_${name}, NULL, __ATOMIC_RELEASE);`;
+      })
+    );
+  }, []);
+
   const methodBodies = JNI_REFS.reduce((acc, item) => {
     const { className, methods } = item;
     if (methods == null) {
@@ -423,12 +434,9 @@ function generateSource() {
     return acc.concat(
       methods.map((method) => {
         const name = srcMethodName(className, method.name, method.alias);
-        const staticPart = method.isStatic === true ? "Static" : "";
+        const isStatic = method.isStatic === true ? 1 : 0;
         return `jmethodID ${name}(JNIEnv *env) {
-    if (_${name} == NULL) {
-        _${name} = (*env)->Get${staticPart}MethodID(env, ${classFunName}(env), "${method.name}", "${method.sign}");
-    }
-    return _${name};
+    return get_or_cache_method(env, &_${name}, ${classFunName}, "${method.name}", "${method.sign}", ${isStatic});
 }`;
       })
     );
@@ -442,10 +450,7 @@ function generateSource() {
     const name = srcClassName(className);
     return acc.concat([
       `void set_${name}(JNIEnv *env, jclass cls) {
-    if (_${name} != NULL) {
-        (*env)->DeleteGlobalRef(env, _${name});
-    }
-    _${name} = (*env)->NewGlobalRef(env, cls);
+    cache_provided_class(env, &_${name}, cls);
 }`,
     ]);
   }, []);
@@ -463,6 +468,19 @@ function generateSource() {
     );
   }, []);
 
+  const fieldClearStatements = JNI_REFS.reduce((acc, item) => {
+    const { className, fields } = item;
+    if (fields == null) {
+      return acc;
+    }
+    return acc.concat(
+      fields.map((field) => {
+        const name = srcFieldName(className, field.name);
+        return `__atomic_store_n(&_${name}, NULL, __ATOMIC_RELEASE);`;
+      })
+    );
+  }, []);
+
   const fieldBodies = JNI_REFS.reduce((acc, item) => {
     const { className, fields } = item;
     if (fields == null) {
@@ -472,12 +490,9 @@ function generateSource() {
     return acc.concat(
       fields.map((field) => {
         const name = srcFieldName(className, field.name);
-        const staticPart = field.isStatic === true ? "Static" : "";
+        const isStatic = field.isStatic === true ? 1 : 0;
         return `jfieldID ${name}(JNIEnv *env) {
-    if (_${name} == NULL) {
-        _${name} = (*env)->Get${staticPart}FieldID(env, ${classFunName}(env), "${field.name}", "${field.type}");
-    }
-    return _${name};
+    return get_or_cache_field(env, &_${name}, ${classFunName}, "${field.name}", "${field.type}", ${isStatic});
 }`;
       })
     );
@@ -495,6 +510,97 @@ ${methodDeclarations.join("\n")}
 // Cached fields
 ${fieldDeclarations.join("\n")}
 
+static jclass get_or_cache_class(JNIEnv *env, jclass *slot, const char *name) {
+    jclass cached = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+    if (cached != NULL) {
+        return cached;
+    }
+    jclass local = (*env)->FindClass(env, name);
+    if (local == NULL) {
+        return NULL;
+    }
+    jclass global_cls = (*env)->NewGlobalRef(env, local);
+    (*env)->DeleteLocalRef(env, local);
+    if (global_cls == NULL) {
+        return NULL;
+    }
+    jclass expected = NULL;
+    if (!__atomic_compare_exchange_n(
+            slot, &expected, global_cls, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        (*env)->DeleteGlobalRef(env, global_cls);
+        return expected;
+    }
+    return global_cls;
+}
+
+static void cache_provided_class(JNIEnv *env, jclass *slot, jclass cls) {
+    if (cls == NULL || __atomic_load_n(slot, __ATOMIC_ACQUIRE) != NULL) {
+        return;
+    }
+    jclass global_cls = (*env)->NewGlobalRef(env, cls);
+    if (global_cls == NULL) {
+        return;
+    }
+    jclass expected = NULL;
+    if (!__atomic_compare_exchange_n(
+            slot, &expected, global_cls, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        (*env)->DeleteGlobalRef(env, global_cls);
+    }
+}
+
+static jmethodID get_or_cache_method(JNIEnv *env,
+                                     jmethodID *slot,
+                                     jclass (*get_cls)(JNIEnv *),
+                                     const char *name,
+                                     const char *sig,
+                                     int is_static) {
+    jmethodID cached = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+    if (cached != NULL) {
+        return cached;
+    }
+    jclass cls = get_cls(env);
+    if (cls == NULL) {
+        return NULL;
+    }
+    jmethodID id = is_static
+            ? (*env)->GetStaticMethodID(env, cls, name, sig)
+            : (*env)->GetMethodID(env, cls, name, sig);
+    if (id != NULL) {
+        __atomic_store_n(slot, id, __ATOMIC_RELEASE);
+    }
+    return id;
+}
+
+static jfieldID get_or_cache_field(JNIEnv *env,
+                                   jfieldID *slot,
+                                   jclass (*get_cls)(JNIEnv *),
+                                   const char *name,
+                                   const char *sig,
+                                   int is_static) {
+    jfieldID cached = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+    if (cached != NULL) {
+        return cached;
+    }
+    jclass cls = get_cls(env);
+    if (cls == NULL) {
+        return NULL;
+    }
+    jfieldID id = is_static
+            ? (*env)->GetStaticFieldID(env, cls, name, sig)
+            : (*env)->GetFieldID(env, cls, name, sig);
+    if (id != NULL) {
+        __atomic_store_n(slot, id, __ATOMIC_RELEASE);
+    }
+    return id;
+}
+
+static void delete_cached_class(JNIEnv *env, jclass *slot) {
+    jclass ref = __atomic_exchange_n(slot, NULL, __ATOMIC_ACQ_REL);
+    if (ref != NULL) {
+        (*env)->DeleteGlobalRef(env, ref);
+    }
+}
+
 ${classBodies.join("\n\n")}
 
 ${classSetters.join("\n\n")}
@@ -506,17 +612,9 @@ ${fieldBodies.join("\n\n")}
 void clear_jni_refs_cache(JNIEnv *env) {
 ${classClearStatements.map((item) => "    " + item).join("\n")}
 
-${classDeclarations
-      .map((item) => item.replace("static jclass ", "    "))
-      .join("\n")}
+${methodClearStatements.map((item) => "    " + item).join("\n")}
 
-${methodDeclarations
-      .map((item) => item.replace("static jmethodID ", "    "))
-      .join("\n")}
-
-${fieldDeclarations
-      .map((item) => item.replace("static jfieldID ", "    "))
-      .join("\n")}
+${fieldClearStatements.map((item) => "    " + item).join("\n")}
 }
 `;
 
