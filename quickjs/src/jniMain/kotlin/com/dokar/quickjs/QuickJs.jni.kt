@@ -14,6 +14,7 @@ import com.dokar.quickjs.converter.typeOfClass
 import com.dokar.quickjs.converter.typeOfInstance
 import com.dokar.quickjs.internal.isInBindingCallback
 import com.dokar.quickjs.internal.withBindingCallback
+import com.dokar.quickjs.util.jsDetectModule
 import com.dokar.quickjs.util.withLockSync
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -1245,5 +1246,7 @@ actual class QuickJs private constructor(
             jobDispatcher = jobDispatcher,
             moduleLoader = moduleLoader,
         )
+
+        actual fun detectModule(code: String): Boolean = jsDetectModule(code)
     }
 }

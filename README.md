@@ -282,6 +282,13 @@ quickJs {
 }
 ```
 
+A utility function `detectModule()` is provided to detect whether the code appears to be an ES module (corresponds to `JS_DetectModule`).
+
+```kotlin
+val asModule = QuickJs.detectModule(code)
+quickJs.evaluate<Any?>(code, asModule = asModule)
+```
+
 ### Alias
 
 Want shorter DSL names?
