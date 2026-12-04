@@ -93,12 +93,17 @@ fun graalVmExecutable(name: String): String {
     return file("$home/bin/$executableName").absolutePath
 }
 
-val quickJsLibraryName = "libquickjs.${currentSharedLibraryExtension()}"
+fun currentQuickJsLibraryName(): String = when (currentOsName()) {
+    "windows" -> "quickjs.dll"
+    else -> "libquickjs.${currentSharedLibraryExtension()}"
+}
+
+val quickJsLibraryName = currentQuickJsLibraryName()
 val quickJsExtractedDir = layout.buildDirectory.dir("extracted_quickjs")
 
 val extractQuickJsLibrary = tasks.register("extractQuickJsLibrary") {
     group = "verification"
-    description = "Extracts libquickjs native library and GraalVM metadata from published mavenLocal JVM artifact."
+    description = "Extracts QuickJS native library and GraalVM metadata from published mavenLocal JVM artifact."
     dependsOn(":quickjs:publishToMavenLocal")
     inputs.files(quickjsClasspath)
     outputs.dir(quickJsExtractedDir)
@@ -106,7 +111,7 @@ val extractQuickJsLibrary = tasks.register("extractQuickJsLibrary") {
         val jarFile = quickjsClasspath.files.firstOrNull { it.name.endsWith(".jar") }
             ?: error("Could not resolve published quickjs-kt-jvm jar from mavenLocal")
 
-        val libFileName = "libquickjs.${currentSharedLibraryExtension()}"
+        val libFileName = currentQuickJsLibraryName()
         val entryPath = "jni/${currentQuickJsPlatform()}/$libFileName"
         val extractedDir = quickJsExtractedDir.get().asFile
         val graalVmMetadataDir = extractedDir.resolve("META-INF/native-image/com.dokar.quickjs/quickjs")

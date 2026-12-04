@@ -53,7 +53,7 @@ val nativeLibraryFileName = if (isWindows) {
     "libquickjs_native_operations.$nativeLibraryExtension"
 }
 val quickjsLibraryFileName = if (isWindows) {
-    "libquickjs.dll"
+    "quickjs.dll"
 } else {
     "libquickjs.$nativeLibraryExtension"
 }
@@ -67,7 +67,7 @@ val quickjsLibraryFile = quickjsExtractedDirectory.map {
 
 val extractQuickJsLibrary = tasks.register("extractQuickJsLibrary") {
     group = "verification"
-    description = "Extracts libquickjs native library from the published mavenLocal JVM artifact."
+    description = "Extracts QuickJS native library from the published mavenLocal JVM artifact."
     dependsOn(":quickjs:publishToMavenLocal")
     inputs.files(quickjsClasspath)
     outputs.file(quickjsLibraryFile)

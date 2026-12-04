@@ -234,11 +234,12 @@ internal fun Project.buildQuickJsNativeLibrary(
                 else -> "" to "a"
             }
         }
-        val libraryFile = file("native/build/$platform/${dir}libquickjs.$ext")
+        val prefix = if (sharedLib && platform.osName == "windows") "" else "lib"
+        val libraryFile = file("native/build/$platform/${dir}${prefix}quickjs.$ext")
         val destFilename = if (withPlatformSuffixIfCopy) {
-            "libquickjs_${platform}.$ext"
+            "${prefix}quickjs_${platform}.$ext"
         } else {
-            "libquickjs.$ext"
+            "${prefix}quickjs.$ext"
         }
         libraryFile.copyTo(File(outDir, destFilename), overwrite = true)
     }

@@ -41,6 +41,7 @@ fun Project.applyQuickJsNativeBuildTasks(cmakeFile: File) {
         inputs.property("isPublishing", isPublishing)
 
         doLast {
+            delete(jniLibOutDir)
             if (isPublishing) {
                 for (platform in jniLibraryPlatforms) {
                     buildQuickJsNativeLibrary(
@@ -109,6 +110,7 @@ fun Project.applyQuickJsNativeBuildTasks(cmakeFile: File) {
             if (!sharedLibFile.exists()) {
                 return@doLast
             }
+            delete(outputDir)
             copy {
                 from(sharedLibFile)
                 into(outputDir)
