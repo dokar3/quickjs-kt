@@ -88,8 +88,7 @@ internal actual object NativeLibraryLoader {
 
     /** Gets the native library file name. */
     private fun getLibraryName(name: String): String {
-        // QuickJS artifacts in this project keep the `lib` prefix on Windows too.
-        val prefix = "lib"
+        val prefix = if (osPrefix == "windows") "" else "lib"
         val extension =
             when (osPrefix) {
                 "linux" -> "so"
