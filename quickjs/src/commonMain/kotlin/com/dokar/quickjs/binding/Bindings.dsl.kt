@@ -1,10 +1,10 @@
 package com.dokar.quickjs.binding
 
 import com.dokar.quickjs.QuickJs
+import com.dokar.quickjs.converter.JS_OBJECT_TYPE
 import com.dokar.quickjs.converter.TypeConverters
 import com.dokar.quickjs.converter.canConvertReturnInternally
 import com.dokar.quickjs.converter.typeOfInstance
-import kotlin.reflect.typeOf
 
 /**
  * Define an object and attach to 'globalThis'.
@@ -69,7 +69,7 @@ internal inline fun <R : Any?> adaptedCall(
     return typeConverters.convert<R, JsObject>(
         source = result,
         sourceType = typeOfInstance(typeConverters, result),
-        targetType = typeOf<JsObject>()
+        targetType = JS_OBJECT_TYPE
     )
 }
 

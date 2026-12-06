@@ -23,6 +23,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -234,7 +235,7 @@ actual class QuickJs private constructor(
             evalException = throwable
         }
     }
-    private val coroutineScope = CoroutineScope(jobDispatcher + exceptionHandler)
+    private val coroutineScope = CoroutineScope(SupervisorJob() + jobDispatcher + exceptionHandler)
 
     /**
      * Avoid concurrent executions.
@@ -246,6 +247,7 @@ actual class QuickJs private constructor(
 
     private val jobsMutex = Mutex()
     private val asyncJobs = mutableListOf<AsyncJob>()
+    private val unreleasedAsyncHandles = mutableListOf<Long>()
     private val activeEvaluateResults = mutableSetOf<Long>()
 
     @PublishedApi
@@ -573,11 +575,21 @@ actual class QuickJs private constructor(
                         }
                     }
                     jobsToCancel.forEach { it.cancel() }
-                    if (handle != null || clearJobs) {
+                    val handlesToRelease = jobsMutex.withLock {
+                        if (unreleasedAsyncHandles.isEmpty()) {
+                            null
+                        } else {
+                            unreleasedAsyncHandles.toLongArray().also { unreleasedAsyncHandles.clear() }
+                        }
+                    }
+                    if (handle != null || clearJobs || handlesToRelease != null) {
                         jsMutex.withLock {
                             if (!isClosed) {
                                 if (handle != null) {
                                     releaseEvaluateResult(context, globals, handle)
+                                }
+                                if (handlesToRelease != null) {
+                                    releaseJsFunctionByHandles(context, globals, *handlesToRelease)
                                 }
                                 if (clearJobs) {
                                     clearPendingJobs(runtime, globals, maxStackSize)
@@ -610,6 +622,7 @@ actual class QuickJs private constructor(
         val jobsToCancel = jobsMutex.withLockSync {
             val jobs = asyncJobs.map { it.job }
             asyncJobs.clear()
+            unreleasedAsyncHandles.clear()
             activeEvaluateResults.clear()
             jobs
         }
@@ -851,35 +864,52 @@ actual class QuickJs private constructor(
         val session = currentEvaluationSession
             ?: qjsError("Async function was invoked outside an evaluation.")
         val (resolveHandle, rejectHandle) = promiseHandlesFromArgs(args)
+        val released = AtomicBoolean(false)
         val job = coroutineScope.launch(context = session, start = CoroutineStart.LAZY) {
             try {
                 val result = block(args.sliceArray(2..<args.size))
                 jsMutex.withLock {
-                    if (isClosed || !isActive || pollInterrupt()) return@withLock
-                    withEvaluationSession(session) {
-                        // Call resolve() on JNI side
-                        invokeJsFunction(
-                            context = context,
-                            globals = globals,
-                            handle = resolveHandle,
-                            args = arrayOf(result)
-                        )
+                    if (isClosed) return@withLock
+                    if (isActive && !pollInterrupt()) {
+                        withEvaluationSession(session) {
+                            // Call resolve() on JNI side
+                            invokeJsFunction(
+                                context = context,
+                                globals = globals,
+                                handle = resolveHandle,
+                                args = arrayOf(result)
+                            )
+                        }
+                    }
+                    if (released.compareAndSet(expectedValue = false, newValue = true)) {
+                        releaseJsFunctionByHandles(context, globals, resolveHandle, rejectHandle)
                     }
                 }
-                signalRuntimeProgress()
             } catch (e: Throwable) {
-                jsMutex.withLock {
-                    if (isClosed || !isActive || pollInterrupt()) return@withLock
-                    withEvaluationSession(session) {
-                        // Call reject() on JNI side
-                        invokeJsFunction(
-                            context = context,
-                            globals = globals,
-                            handle = rejectHandle,
-                            args = arrayOf(e)
-                        )
+                val asyncJob = coroutineContext.job
+                withContext(NonCancellable) {
+                    jsMutex.withLock {
+                        if (isClosed || released.load()) return@withLock
+                        try {
+                            if (asyncJob.isActive && !pollInterrupt()) {
+                                withEvaluationSession(session) {
+                                    // Call reject() on JNI side
+                                    invokeJsFunction(
+                                        context = context,
+                                        globals = globals,
+                                        handle = rejectHandle,
+                                        args = arrayOf(e)
+                                    )
+                                }
+                            }
+                        } finally {
+                            if (released.compareAndSet(expectedValue = false, newValue = true)) {
+                                releaseJsFunctionByHandles(context, globals, resolveHandle, rejectHandle)
+                            }
+                        }
                     }
                 }
+            } finally {
                 signalRuntimeProgress()
             }
         }
@@ -895,11 +925,22 @@ actual class QuickJs private constructor(
             job.cancel()
             return
         }
-        job.invokeOnCompletion {
+        try {
+            job.start()
+        } catch (e: Throwable) {
             jobsMutex.withLockSync { asyncJobs.removeAll { it.job == job } }
+            throw e
+        }
+        job.invokeOnCompletion {
+            jobsMutex.withLockSync {
+                asyncJobs.removeAll { it.job == job }
+                if (!isClosed && !released.load()) {
+                    unreleasedAsyncHandles += resolveHandle
+                    unreleasedAsyncHandles += rejectHandle
+                }
+            }
             signalRuntimeProgress()
         }
-        job.start()
     }
 
     private fun promiseHandlesFromArgs(args: Array<Any?>): Pair<Long, Long> {
@@ -927,7 +968,6 @@ actual class QuickJs private constructor(
         name: String,
     ): Any? = withBindingCallback(this) {
         ensureNotClosed()
-        if (pollInterrupt()) throw QuickJsInterruptedException("Evaluation was interrupted.")
         val binding = objectBindings[handle] ?: throw QuickJsException(
             "JavaScript called getter of '$name' on an unknown binding"
         )
@@ -943,7 +983,6 @@ actual class QuickJs private constructor(
         value: Any?,
     ) = withBindingCallback(this) {
         ensureNotClosed()
-        if (pollInterrupt()) throw QuickJsInterruptedException("Evaluation was interrupted.")
         val binding = objectBindings[handle] ?: throw QuickJsException(
             "JavaScript called setter of '$name' on an unknown binding"
         )
@@ -959,7 +998,6 @@ actual class QuickJs private constructor(
         args: Array<Any?>,
     ): Any? = withBindingCallback(this) {
         ensureNotClosed()
-        if (pollInterrupt()) throw QuickJsInterruptedException("Evaluation was interrupted.")
         if (handle == JsObjectHandle.globalThis.nativeHandle) {
             val binding = globalFunctions[name] ?: throw QuickJsException(
                 "'$name()' does not found in global functions."
@@ -1178,6 +1216,12 @@ actual class QuickJs private constructor(
         globals: Long,
         handle: Long,
         args: Array<Any?>?,
+    )
+
+    private external fun releaseJsFunctionByHandles(
+        context: Long,
+        globals: Long,
+        vararg handles: Long,
     )
 
     @Throws(QuickJsException::class)

@@ -1,11 +1,11 @@
 package com.dokar.quickjs.binding
 
 import com.dokar.quickjs.QuickJs
+import com.dokar.quickjs.converter.JS_OBJECT_TYPE
 import com.dokar.quickjs.converter.TypeConverters
 import com.dokar.quickjs.converter.canConvertReturnInternally
 import com.dokar.quickjs.converter.typeOfInstance
 import com.dokar.quickjs.qjsError
-import kotlin.reflect.typeOf
 
 internal class DslObjectBinding(
     private val scope: ObjectBindingScopeImpl,
@@ -46,7 +46,7 @@ internal class DslObjectBinding(
                     typeConverters.convert<Any?, JsObject>(
                         source = rawResult,
                         sourceType = typeOfInstance(typeConverters, rawResult),
-                        targetType = typeOf<JsObject>(),
+                        targetType = JS_OBJECT_TYPE,
                     )
                 }
             }
@@ -63,7 +63,7 @@ internal class DslObjectBinding(
         return typeConverters.convert<Any?, JsObject>(
             source = result,
             sourceType = typeOfInstance(typeConverters, result),
-            targetType = typeOf<JsObject>(),
+            targetType = JS_OBJECT_TYPE,
         )
     }
 }

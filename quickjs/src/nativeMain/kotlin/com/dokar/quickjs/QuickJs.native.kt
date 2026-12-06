@@ -39,6 +39,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -176,7 +177,7 @@ actual class QuickJs private constructor(
             evalException = throwable
         }
     }
-    private val coroutineScope = CoroutineScope(jobDispatcher + exceptionHandler)
+    private val coroutineScope = CoroutineScope(SupervisorJob() + jobDispatcher + exceptionHandler)
 
     private val objectBindings = mutableMapOf<Long, ObjectBinding>()
     private val globalFunctions = mutableMapOf<String, Binding>()
@@ -192,6 +193,8 @@ actual class QuickJs private constructor(
 
     private val jobsMutex = Mutex()
     private val asyncJobs = mutableListOf<AsyncJob>()
+    private val activePromiseFuncs = mutableSetOf<AsyncPromiseFuncs>()
+    private val unreleasedPromiseFuncs = mutableListOf<AsyncPromiseFuncs>()
     private val activePromises = mutableListOf<JsPromise>()
 
     /**
@@ -467,13 +470,16 @@ actual class QuickJs private constructor(
         // first. Without this, closing while something like 'while(true){}' is
         // running would wait forever.
         requestInterruptIfOpen()
-        val (jobsToCancel, promisesToFree) = jobsMutex.withLockSync {
+        val (jobsToCancel, promisesToFree, promiseFuncsToFree) = jobsMutex.withLockSync {
             evalException = null
             val jobs = asyncJobs.map { it.job }
             asyncJobs.clear()
             val promises = activePromises.toList()
             activePromises.clear()
-            jobs to promises
+            val funcs = activePromiseFuncs.toList()
+            activePromiseFuncs.clear()
+            unreleasedPromiseFuncs.clear()
+            Triple(jobs, promises, funcs)
         }
         jobsToCancel.forEach { it.cancel() }
         signalRuntimeProgress()
@@ -494,6 +500,12 @@ actual class QuickJs private constructor(
             }
             nativeCloseHandlers.clear()
             promisesToFree.forEach { it.free(context) }
+            promiseFuncsToFree.forEach { funcs ->
+                if (funcs.released.compareAndSet(expectedValue = false, newValue = true)) {
+                    qjs_free_value(context, funcs.resolve)
+                    qjs_free_value(context, funcs.reject)
+                }
+            }
             managedJsValues.forEach { qjs_free_value(context, it) }
             managedJsValues.clear()
             // Dispose stable refs
@@ -525,34 +537,64 @@ actual class QuickJs private constructor(
         nativeCleanupError?.let { throw it }
     }
 
+    internal fun registerAsyncPromiseFuncs(
+        resolve: CValue<QJSValue>,
+        reject: CValue<QJSValue>,
+    ): AsyncPromiseFuncs {
+        val funcs = AsyncPromiseFuncs(resolve = resolve, reject = reject)
+        jobsMutex.withLockSync { activePromiseFuncs += funcs }
+        return funcs
+    }
+
+    internal fun releasePromiseFuncs(funcs: AsyncPromiseFuncs) {
+        if (funcs.released.compareAndSet(expectedValue = false, newValue = true)) {
+            qjs_free_value(context, funcs.resolve)
+            qjs_free_value(context, funcs.reject)
+            jobsMutex.withLockSync { activePromiseFuncs.remove(funcs) }
+        }
+    }
+
     /** Bridges a JS async binding call to a Kotlin coroutine, signaling progress on completion. */
-    @Suppress("UNCHECKED_CAST")
     internal actual fun invokeAsyncFunction(
         args: Array<Any?>,
         block: suspend (bindingArgs: Array<Any?>) -> Any?
     ) {
-        if (isClosed) return
+        val promiseFuncs = args[0] as AsyncPromiseFuncs
+        if (isClosed) {
+            releasePromiseFuncs(promiseFuncs)
+            return
+        }
         val session = currentEvaluationSession
             ?: qjsError("Async function was invoked outside an evaluation.")
-        val resolveFunc = args[0] as CValue<QJSValue>
-        val rejectFunc = args[1] as CValue<QJSValue>
         val job = coroutineScope.launch(context = session, start = CoroutineStart.LAZY) {
             try {
                 val result = block(args.sliceArray(2..<args.size))
                 jsMutex.withLock {
-                    if (isClosed || !isActive || pollInterrupt()) return@withLock
-                    withEvaluationSession(session) {
-                        context.invokeJsFunction(resolveFunc, arrayOf(result))
+                    if (isClosed) return@withLock
+                    if (isActive && !pollInterrupt()) {
+                        withEvaluationSession(session) {
+                            context.invokeJsFunction(promiseFuncs.resolve, arrayOf(result))
+                        }
                     }
+                    releasePromiseFuncs(promiseFuncs)
                 }
-                signalRuntimeProgress()
             } catch (e: Throwable) {
-                jsMutex.withLock {
-                    if (isClosed || !isActive || pollInterrupt()) return@withLock
-                    withEvaluationSession(session) {
-                        context.invokeJsFunction(rejectFunc, arrayOf(e))
+                val asyncJob = coroutineContext.job
+                withContext(NonCancellable) {
+                    jsMutex.withLock {
+                        if (isClosed || promiseFuncs.released.load()) return@withLock
+                        try {
+                            if (asyncJob.isActive && !pollInterrupt()) {
+                                withEvaluationSession(session) {
+                                    context.invokeJsFunction(promiseFuncs.reject, arrayOf(e))
+                                }
+                            }
+                        } finally {
+                            releasePromiseFuncs(promiseFuncs)
+                        }
                     }
                 }
+            } finally {
                 signalRuntimeProgress()
             }
         }
@@ -566,13 +608,24 @@ actual class QuickJs private constructor(
         }
         if (!added) {
             job.cancel()
+            releasePromiseFuncs(promiseFuncs)
             return
         }
-        job.invokeOnCompletion {
+        try {
+            job.start()
+        } catch (e: Throwable) {
             jobsMutex.withLockSync { asyncJobs.removeAll { it.job == job } }
+            throw e
+        }
+        job.invokeOnCompletion {
+            jobsMutex.withLockSync {
+                asyncJobs.removeAll { it.job == job }
+                if (!isClosed && !promiseFuncs.released.load()) {
+                    unreleasedPromiseFuncs += promiseFuncs
+                }
+            }
             signalRuntimeProgress()
         }
-        job.start()
     }
 
     /** Coordinates evaluation, root-level locking, and interrupt/cancellation translation. */
@@ -646,10 +699,11 @@ actual class QuickJs private constructor(
         interruptState?.let { qjs_interrupt_poll(it) != 0 } ?: false
     }
 
-    internal fun checkInterruptOrThrow(ctx: CPointer<JSContext>): Boolean =
-        interruptMutex.withLockSync {
-            interruptState?.let { qjs_interrupt_check_or_throw(ctx, it) != 0 } ?: false
-        }
+    internal fun checkInterruptOrThrow(ctx: CPointer<JSContext>): Boolean {
+        // Called only while jsMutex is held, which guarantees interruptState cannot be freed.
+        val state = interruptState ?: return false
+        return qjs_interrupt_check_or_throw(ctx, state) != 0
+    }
 
     /**
      * Post-callback interrupt check: an interrupt raised while a host callback ran replaces
@@ -723,11 +777,21 @@ actual class QuickJs private constructor(
                         }
                     }
                     jobsToCancel.forEach { it.cancel() }
-                    if (promise != null || clearJobs) {
+                    val funcsToRelease = jobsMutex.withLock {
+                        if (unreleasedPromiseFuncs.isEmpty()) {
+                            emptyList()
+                        } else {
+                            unreleasedPromiseFuncs.toList().also { unreleasedPromiseFuncs.clear() }
+                        }
+                    }
+                    if (promise != null || clearJobs || funcsToRelease.isNotEmpty()) {
                         jsMutex.withLock {
                             if (!isClosed) {
                                 qjs_free_value(context, qjs_get_exception(context))
                                 promise?.free(context)
+                                for (funcs in funcsToRelease) {
+                                    releasePromiseFuncs(funcs)
+                                }
                                 if (clearJobs) clearInterruptedRuntime()
                             }
                         }
@@ -888,7 +952,6 @@ actual class QuickJs private constructor(
         name: String,
     ): Any? = withBindingCallback(this) {
         ensureNotClosed()
-        if (pollInterrupt()) throw QuickJsInterruptedException("Evaluation was interrupted.")
         val binding = objectBindings[parentHandle] ?: qjsError("Parent not found.")
         binding.getter(name)
     }
@@ -899,7 +962,6 @@ actual class QuickJs private constructor(
         value: Any?
     ) = withBindingCallback(this) {
         ensureNotClosed()
-        if (pollInterrupt()) throw QuickJsInterruptedException("Evaluation was interrupted.")
         val binding = objectBindings[parentHandle] ?: qjsError("Parent not found.")
         binding.setter(name, value)
     }
@@ -910,7 +972,6 @@ actual class QuickJs private constructor(
         args: Array<Any?>,
     ): Any? = withBindingCallback(this) {
         ensureNotClosed()
-        if (pollInterrupt()) throw QuickJsInterruptedException("Evaluation was interrupted.")
         if (parentHandle == JsObjectHandle.globalThis.nativeHandle) {
             val binding = globalFunctions[name] ?: qjsError("Global function '$name' not found.")
             when (binding) {
@@ -971,6 +1032,12 @@ actual class QuickJs private constructor(
     private fun signalRuntimeProgress() {
         runtimeProgress.update { it + 1 }
     }
+
+    internal class AsyncPromiseFuncs(
+        val resolve: CValue<QJSValue>,
+        val reject: CValue<QJSValue>,
+        val released: AtomicBoolean = AtomicBoolean(false),
+    )
 
     private data class AsyncJob(
         val job: Job,

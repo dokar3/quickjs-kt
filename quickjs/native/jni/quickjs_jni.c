@@ -230,7 +230,9 @@ Java_com_dokar_quickjs_QuickJs_releaseGlobals(JNIEnv *env, jobject this, jlong c
         size_t size = cvector_size(created_js_functions);
         for (uint32_t i = 0; i < size; i++) {
             JSValue item = created_js_functions[i];
-            JS_FreeValue(context, item);
+            if (!JS_IsUndefined(item)) {
+                JS_FreeValue(context, item);
+            }
         }
         cvector_free(created_js_functions);
     }
@@ -930,6 +932,40 @@ Java_com_dokar_quickjs_QuickJs_evaluateBytecode(JNIEnv *env, jobject this, jlong
     return store_evaluate_result(env, context, globals, value);
 }
 
+int64_t add_js_function(Globals *globals, JSValue func) {
+    size_t size = cvector_size(globals->created_js_functions);
+    for (size_t i = 0; i < size; i++) {
+        if (JS_IsUndefined(globals->created_js_functions[i])) {
+            globals->created_js_functions[i] = func;
+            return (int64_t) i;
+        }
+    }
+    int64_t handle = (int64_t) size;
+    cvector_push_back(globals->created_js_functions, func);
+    return handle;
+}
+
+void release_js_function_by_handles(JSContext *context,
+                                    Globals *globals,
+                                    const jlong *handles,
+                                    size_t count) {
+    if (globals == NULL || globals->created_js_functions == NULL || handles == NULL) {
+        return;
+    }
+    size_t size = cvector_size(globals->created_js_functions);
+    for (size_t i = 0; i < count; i++) {
+        jlong handle = handles[i];
+        if (handle < 0 || (uint64_t) handle >= size) {
+            continue;
+        }
+        JSValue func = globals->created_js_functions[handle];
+        if (!JS_IsUndefined(func)) {
+            JS_FreeValue(context, func);
+            globals->created_js_functions[handle] = JS_UNDEFINED;
+        }
+    }
+}
+
 /**
  * Call a JavaScript function.
  *
@@ -958,7 +994,10 @@ Java_com_dokar_quickjs_QuickJs_invokeJsFunction(JNIEnv *env,
         return;
     }
 
+    pthread_mutex_lock(&globals->js_mutex);
+
     if (globals->created_js_functions == NULL) {
+        pthread_mutex_unlock(&globals->js_mutex);
         jni_throw_qjs_exception(env, "Function not found.");
         return;
     }
@@ -966,17 +1005,17 @@ Java_com_dokar_quickjs_QuickJs_invokeJsFunction(JNIEnv *env,
     size_t size = cvector_size(globals->created_js_functions);
     uint64_t index = (uint64_t) handle;
     if (index >= size) {
+        pthread_mutex_unlock(&globals->js_mutex);
         jni_throw_qjs_exception(env, "Invalid handle: %ld", handle);
         return;
     }
 
     JSValue func = globals->created_js_functions[index];
     if (!JS_IsFunction(context, func)) {
+        pthread_mutex_unlock(&globals->js_mutex);
         jni_throw_qjs_exception(env, "Can't get a valid function.");
         return;
     }
-
-    pthread_mutex_lock(&globals->js_mutex);
 
     JS_UpdateStackTop(JS_GetRuntime(context));
 
@@ -1012,6 +1051,38 @@ Java_com_dokar_quickjs_QuickJs_invokeJsFunction(JNIEnv *env,
     JS_FreeValue(context, result);
 
     pthread_mutex_unlock(&globals->js_mutex);
+}
+
+/**
+ * Release JS functions stored in created_js_functions by their handles.
+ */
+JNIEXPORT void JNICALL
+Java_com_dokar_quickjs_QuickJs_releaseJsFunctionByHandles(JNIEnv *env,
+                                                          jobject this,
+                                                          jlong context_ptr,
+                                                          jlong globals_ptr,
+                                                          jlongArray jhandles) {
+    JSContext *context = context_from_ptr(env, context_ptr);
+    if (context == NULL) {
+        return;
+    }
+    Globals *globals = globals_from_ptr(env, globals_ptr);
+    if (globals == NULL || jhandles == NULL) {
+        return;
+    }
+    jsize count = (*env)->GetArrayLength(env, jhandles);
+    if (count <= 0) {
+        return;
+    }
+    jlong *handles = (*env)->GetLongArrayElements(env, jhandles, NULL);
+    if (handles == NULL) {
+        return;
+    }
+    pthread_mutex_lock(&globals->js_mutex);
+    JS_UpdateStackTop(JS_GetRuntime(context));
+    release_js_function_by_handles(context, globals, handles, (size_t) count);
+    pthread_mutex_unlock(&globals->js_mutex);
+    (*env)->ReleaseLongArrayElements(env, jhandles, handles, JNI_ABORT);
 }
 
 /**

@@ -47,7 +47,7 @@ typedef struct {
      */
     cvector_vector_type(JSValue)defined_js_objects;
     /**
-     * Promise resolve/reject functions.
+     * Promise resolve/reject functions. Released slots are marked with JS_UNDEFINED for reuse.
      */
     cvector_vector_type(JSValue)created_js_functions;
     /**
@@ -68,5 +68,12 @@ typedef struct {
      */
     pthread_mutex_t js_mutex;
 } Globals;
+
+int64_t add_js_function(Globals *globals, JSValue func);
+
+void release_js_function_by_handles(JSContext *context,
+                                    Globals *globals,
+                                    const jlong *handles,
+                                    size_t count);
 
 #endif //QJS_KT_JNI_H
