@@ -20,9 +20,9 @@ import quickjs.JS_PROP_CONFIGURABLE
 import quickjs.JsException
 import quickjs.QJSValue
 import quickjs.qjs_define_property_value
-import quickjs.qjs_dup_value
 import quickjs.qjs_free_value
 import quickjs.qjs_get_global_object
+import quickjs.qjs_is_exception
 import quickjs.qjs_new_big_int64
 import quickjs.qjs_new_c_function_data
 import quickjs.qjs_new_promise_capability
@@ -146,21 +146,22 @@ private fun invokeAsyncFunction(
 
     val functions = allocArray<QJSValue>(2)
     val promise = qjs_new_promise_capability(ctx, functions)
+    if (qjs_is_exception(promise) == 1) {
+        return@memScoped quickJs.checkInterruptResult(ctx, promise)
+    }
 
-    val resolveFunc = functions[0].readValue()
-    val rejectFunc = functions[1].readValue()
-
-    // Free these functions when closing
-    quickJs.addManagedJsValues(resolveFunc, rejectFunc, promise)
-
-    val args: Array<Any?> = Array(2 + argc) { null }
-    args[0] = resolveFunc
-    args[1] = rejectFunc
+    val promiseFuncs = quickJs.registerAsyncPromiseFuncs(
+        resolve = functions[0].readValue(),
+        reject = functions[1].readValue(),
+    )
 
     try {
-        val invokeArgs = Array(argc) { argv!![it].readValue().toKtValue(ctx) }
-        for (i in invokeArgs.indices) {
-            args[i + 2] = invokeArgs[i]
+        val args: Array<Any?> = Array(2 + argc) { index ->
+            when (index) {
+                0 -> promiseFuncs
+                1 -> null
+                else -> argv!![index - 2].readValue().toKtValue(ctx)
+            }
         }
         // Invoke binding
         quickJs.onCallBindingFunction(
@@ -169,9 +170,12 @@ private fun invokeAsyncFunction(
             args = args
         )
     } catch (e: Throwable) {
+        quickJs.releasePromiseFuncs(promiseFuncs)
+        qjs_free_value(ctx, promise)
         qjs_throw(ctx, ktErrorToJsError(ctx, e))
         return@memScoped quickJs.checkInterruptResult(ctx, JsException())
     }
 
-    quickJs.checkInterruptResult(ctx, qjs_dup_value(ctx, promise))
+    // Transfer ownership of the newly created promise directly to the JS caller.
+    quickJs.checkInterruptResult(ctx, promise)
 }

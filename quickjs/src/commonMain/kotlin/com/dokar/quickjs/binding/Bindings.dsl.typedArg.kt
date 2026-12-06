@@ -1,6 +1,7 @@
 package com.dokar.quickjs.binding
 
 import com.dokar.quickjs.QuickJs
+import com.dokar.quickjs.converter.JS_OBJECT_TYPE
 import com.dokar.quickjs.converter.TypeConverters
 import com.dokar.quickjs.converter.canConvertReturnInternally
 import com.dokar.quickjs.converter.castValueOr
@@ -18,13 +19,14 @@ inline fun <reified T : Any?, R : Any?> QuickJs.function(
     name: String,
     crossinline block: (T) -> R
 ) {
+    val argType = typeOf<T>()
     defineBinding(
         name = name,
         binding = FunctionBinding { args ->
             callNormalWithTypedArg<T, R>(
                 name = name,
                 typeConverters = typeConverters,
-                argType = typeOf<T>(),
+                argType = argType,
                 args = args,
                 block = { block(it) },
             )
@@ -41,13 +43,14 @@ inline fun <reified T : Any?, R : Any?> QuickJs.asyncFunction(
     name: String,
     crossinline block: suspend (T) -> R
 ) {
+    val argType = typeOf<T>()
     defineBinding(
         name = name,
         binding = AsyncFunctionBinding { args ->
             callSuspendWithTypedArg<T, R>(
                 name = name,
                 typeConverters = typeConverters,
-                argType = typeOf<T>(),
+                argType = argType,
                 args = args,
                 block = { block(it) },
             )
@@ -64,6 +67,7 @@ inline fun <reified T : Any?, R : Any?> ObjectBindingScope.function(
     name: String,
     crossinline block: (T) -> R
 ) {
+    val argType = typeOf<T>()
     function(
         name = name,
         block = { args ->
@@ -72,7 +76,7 @@ inline fun <reified T : Any?, R : Any?> ObjectBindingScope.function(
                 // TODO: This is awkward, update it when the context receivers feature is ready.
                 typeConverters = (this as ObjectBindingScopeImpl).typeConverters,
                 args = args,
-                argType = typeOf<T>(),
+                argType = argType,
                 block = { block(it) },
             )
         },
@@ -88,6 +92,7 @@ inline fun <reified T : Any?, reified R : Any?> ObjectBindingScope.asyncFunction
     name: String,
     crossinline block: suspend (T) -> R
 ) {
+    val argType = typeOf<T>()
     asyncFunction(
         name = name,
         block = { args ->
@@ -95,7 +100,7 @@ inline fun <reified T : Any?, reified R : Any?> ObjectBindingScope.asyncFunction
                 name = name,
                 // TODO: This is awkward, update it when the context receivers feature is ready.
                 typeConverters = (this as ObjectBindingScopeImpl).typeConverters,
-                argType = typeOf<T>(),
+                argType = argType,
                 args = args,
                 block = { block(it) },
             )
@@ -180,6 +185,6 @@ private inline fun <T : Any?, R : Any?> callWithTypedArg(
     return typeConverters.convert<R, Any?>(
         source = result,
         sourceType = typeOfInstance(typeConverters, result),
-        targetType = typeOf<JsObject>(),
+        targetType = JS_OBJECT_TYPE,
     )
 }

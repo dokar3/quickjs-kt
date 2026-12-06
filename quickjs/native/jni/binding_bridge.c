@@ -313,16 +313,15 @@ JSValue async_function_invoke(JSContext *context, JSValueConst this_val,
         return JS_EXCEPTION;
     }
 
-    // Handles are the indices
-    int64_t resolve_handle = cvector_size(globals->created_js_functions);
-    int64_t reject_handle = resolve_handle + 1;
-
     JSValue promise_functions[2];
     JSValue promise = JS_NewPromiseCapability(context, promise_functions);
+    if (JS_IsException(promise)) {
+        JS_FreeCString(context, function_name);
+        return qjs_interrupt_check_result(context, globals->interrupt_state, promise);
+    }
 
-    cvector_push_back(globals->managed_js_values, promise);
-    cvector_push_back(globals->created_js_functions, promise_functions[0]);
-    cvector_push_back(globals->created_js_functions, promise_functions[1]);
+    int64_t resolve_handle = add_js_function(globals, promise_functions[0]);
+    int64_t reject_handle = add_js_function(globals, promise_functions[1]);
 
     // Call java function
     JSValue result = jni_invoke_async_function(context, call_host, object_handle,
@@ -333,17 +332,18 @@ JSValue async_function_invoke(JSContext *context, JSValueConst this_val,
     JS_FreeCString(context, function_name);
 
     if (JS_IsException(result)) {
-        // Error!
+        // Error before launching coroutine: release the promise and resolve/reject handles
+        JS_FreeValue(context, promise);
+        jlong handles[2] = {resolve_handle, reject_handle};
+        release_js_function_by_handles(context, globals, handles, 2);
         return qjs_interrupt_check_result(context, globals->interrupt_state, result);
     } else {
         // Ignore the async return
         JS_FreeValue(context, result);
     }
 
-    // Return the promise directly will cause a GC error:
-    // void gc_decref_child(JSRuntime *, JSGCObjectHeader *): assertion "p->ref_count > 0" failed
-    return qjs_interrupt_check_result(context, globals->interrupt_state,
-                                      JS_DupValue(context, promise));
+    // Transfer ownership of the newly created promise directly to the JS caller.
+    return qjs_interrupt_check_result(context, globals->interrupt_state, promise);
 }
 
 void define_async_js_function_on(JSContext *context,
