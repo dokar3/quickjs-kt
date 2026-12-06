@@ -579,12 +579,12 @@ actual class QuickJs private constructor(
                     releasePromiseFuncs(promiseFuncs)
                 }
             } catch (e: Throwable) {
-                val jobActive = isActive
+                val asyncJob = coroutineContext.job
                 withContext(NonCancellable) {
                     jsMutex.withLock {
                         if (isClosed || promiseFuncs.released.load()) return@withLock
                         try {
-                            if (jobActive && !pollInterrupt()) {
+                            if (asyncJob.isActive && !pollInterrupt()) {
                                 withEvaluationSession(session) {
                                     context.invokeJsFunction(promiseFuncs.reject, arrayOf(e))
                                 }
