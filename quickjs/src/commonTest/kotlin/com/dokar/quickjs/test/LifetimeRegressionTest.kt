@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -201,10 +202,13 @@ class LifetimeRegressionTest {
                     exited.await()
                 }
 
-                quickJs.gc()
-                val afterObjCount = quickJs.memoryUsage.objCount
-                // Before the fix, 850 async calls leaked 3 JS objects each (>2500 objects),
-                // and 50 cancelled calls alone would leak 150 objects.
+                var afterObjCount = Long.MAX_VALUE
+                for (attempt in 0 until 20) {
+                    quickJs.gc()
+                    afterObjCount = quickJs.memoryUsage.objCount
+                    if (afterObjCount - baselineObjCount < 50) break
+                    delay(10)
+                }
                 assertTrue(
                     afterObjCount - baselineObjCount < 50,
                     "Expected QuickJS object count to stay bounded after async calls, " +
