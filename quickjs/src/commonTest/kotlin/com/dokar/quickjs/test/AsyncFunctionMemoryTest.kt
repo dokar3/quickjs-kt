@@ -86,10 +86,11 @@ class AsyncFunctionMemoryTest {
     }
 
     @Test
-    fun errorThatCannotBePassedToTheScriptFailsTheEvaluation() = runTest(timeout = TIME_LIMIT) {
+    fun uncaughtErrorOfAClassWithoutANameFailsTheEvaluation() = runTest(timeout = TIME_LIMIT) {
         quickJs {
-            // Kotlin/Native has no name for the class of this error, and without the name it
-            // cannot make the JavaScript error to reject the call with
+            // Kotlin/Native has no name for the class of this error. It could not make the
+            // JavaScript error to reject the call with then, and the call stayed pending. The
+            // error is passed like any other now, and nothing here catches it
             asyncFunction("fail") { throw object : RuntimeException("Unnamed") {} }
             asyncFunction("host") { "result" }
 
@@ -114,9 +115,7 @@ class AsyncFunctionMemoryTest {
             val before = footprint()
             repeat(ROUNDS) { failWhileHolding() }
             val after = footprint()
-            // Only what the waiting function held is looked for. The conversion that fails on
-            // Kotlin/Native leaves the JavaScript error it started to build, a small object for
-            // each failure: another defect, which the bound allows for
+            // Only what the waiting function held is looked for
             assertTrue(
                 after.heapSize - before.heapSize < HELD_LENGTH,
                 "Heap size went from ${before.heapSize} to ${after.heapSize}",

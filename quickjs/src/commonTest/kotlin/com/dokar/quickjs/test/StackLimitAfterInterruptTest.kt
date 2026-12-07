@@ -38,7 +38,7 @@ class StackLimitAfterInterruptTest {
         withContext(Dispatchers.Default) {
             val hostCalls = newSingleThreadContext("host calls")
             val quickJs = QuickJs.create(hostCalls)
-            var finished = false
+            var returned = false
             try {
                 quickJs.evaluationTimeoutMillis = REQUEST_TIME_LIMIT.inWholeMilliseconds
 
@@ -57,6 +57,8 @@ class StackLimitAfterInterruptTest {
                 val request = runCatching { quickJs.evaluate<Any?>("await nested()") }
                 val nested = withTimeout(WAIT) { nestedEnded.await() }
                 val took = started.elapsedNow()
+                // Both have returned: the runtime is idle, whatever is found below
+                returned = true
 
                 assertTrue(busyStarted.isCompleted, "The script of the host function never ran: $nested")
                 assertTrue(
@@ -70,10 +72,9 @@ class StackLimitAfterInterruptTest {
                 )
 
                 assertEquals(2, quickJs.evaluate<Int>("1 + 1"))
-                finished = true
             } finally {
-                // A test that failed may have left the runtime busy: closing would wait
-                if (finished) {
+                // A wait that ran out may have left the runtime busy: closing would wait
+                if (returned) {
                     quickJs.close()
                     hostCalls.close()
                 }

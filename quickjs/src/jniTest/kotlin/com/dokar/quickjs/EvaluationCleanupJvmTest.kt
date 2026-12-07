@@ -59,7 +59,7 @@ class EvaluationCleanupJvmTest {
             nextEvaluation.cancel()
             nextEvaluation.join()
         } finally {
-            quickJs.close()
+            quickJs.closeUnlessTheJobsLockIsKept()
         }
     }
 
@@ -83,7 +83,7 @@ class EvaluationCleanupJvmTest {
             evaluation.join()
             assertEquals(0, quickJs.activeEvaluateResults().size)
         } finally {
-            quickJs.close()
+            quickJs.closeUnlessTheJobsLockIsKept()
         }
     }
 
@@ -132,6 +132,21 @@ class EvaluationCleanupJvmTest {
             "The lock on the jobs was not free: the runtime has kept it",
         )
         return Holder(waitedFor)
+    }
+
+    /**
+     * Closes the runtime, unless the lock on the jobs does not come free: close() waits for that
+     * lock without an end, and a test that failed because the runtime kept it would hang here.
+     */
+    private fun QuickJs.closeUnlessTheJobsLockIsKept() {
+        val mutex = jobsMutex()
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS)
+        while (!mutex.tryLock()) {
+            if (System.nanoTime() > deadline) return
+            Thread.yield()
+        }
+        mutex.unlock()
+        close()
     }
 
     private fun QuickJs.jobsMutex(): Mutex {

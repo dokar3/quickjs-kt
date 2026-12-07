@@ -64,7 +64,12 @@ class CloseFromAnotherThreadTest {
                     } catch (e: Throwable) {
                         // The runtime was closed: every way an evaluation ends then is right. An
                         // evaluation that fails before that is not what this round is about
-                        if (!quickJs.isClosed) failure = e
+                        if (!quickJs.isClosed) {
+                            failure = e
+                            // close() waits for an evaluation to get to its async function, and
+                            // none will
+                            closing.cancel()
+                        }
                     }
                 }
 
@@ -78,8 +83,9 @@ class CloseFromAnotherThreadTest {
                     break
                 }
                 failure?.let {
-                    // close() is still waiting for an evaluation to begin, and is left to
-                    closing.cancel()
+                    // Nothing is stuck: both have ended
+                    evaluatingThread.close()
+                    closingThread.close()
                     throw AssertionError("In round $round an evaluation failed before close(): $it", it)
                 }
             }

@@ -2,6 +2,7 @@ package com.dokar.quickjs.test
 
 import com.dokar.quickjs.QuickJs
 import com.dokar.quickjs.QuickJsException
+import com.dokar.quickjs.QuickJsInterruptedException
 import com.dokar.quickjs.binding.asyncFunction
 import com.dokar.quickjs.binding.function
 import kotlinx.coroutines.CompletableDeferred
@@ -103,12 +104,14 @@ class EvaluationNestedInAnotherRuntimeTest {
     @Test
     fun timeLimitOfTheOtherRuntimeApplies() = onOneThread { thread, outer, inner ->
         inner.evaluationTimeoutMillis = 200
-        inner.function("running") { }
+        var ran = false
+        inner.function("running") { ran = true }
         outer.asyncFunction("nested") {
             try {
                 inner.evaluate<Any?>(busyScript())
                 "returned"
-            } catch (e: QuickJsException) {
+            } catch (_: QuickJsInterruptedException) {
+                // Any other failure fails the async function, and the test with it
                 "stopped"
             }
         }
@@ -117,6 +120,7 @@ class EvaluationNestedInAnotherRuntimeTest {
         val result = withTimeout(WAIT) { withContext(thread) { outer.evaluate<String>("await nested()") } }
 
         assertEquals("stopped", result)
+        assertTrue(ran, "The script was stopped before it ran")
         val took = started.elapsedNow()
         assertTrue(took < BUSY / 2, "The busy script ran for $took under a time limit of 200 ms")
     }
@@ -242,19 +246,18 @@ class EvaluationNestedInAnotherRuntimeTest {
             val thread = newSingleThreadContext("runtimes")
             val outer = withContext(thread) { QuickJs.create(thread) }
             val inner = withContext(thread) { QuickJs.create(thread) }
-            var finished = false
             try {
                 block(thread, outer, inner)
-                finished = true
             } finally {
-                // A test that failed may have left the thread busy or stuck: closing would wait
-                if (finished) {
-                    withContext(thread) {
-                        inner.close()
-                        outer.close()
-                    }
-                    thread.close()
+                // After a failure too, so that a test that failed leaves no runtime and no
+                // thread behind. Not without an end: a failure may have left the thread busy or
+                // stuck, and closing waits for it
+                val closing = CoroutineScope(thread).launch {
+                    inner.close()
+                    outer.close()
                 }
+                val closed = withContext(NonCancellable) { withTimeoutOrNull(WAIT) { closing.join() } }
+                if (closed != null) thread.close()
             }
         }
     }

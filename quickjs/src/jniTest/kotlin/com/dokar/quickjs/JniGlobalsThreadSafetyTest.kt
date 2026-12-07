@@ -135,8 +135,10 @@ class JniGlobalsThreadSafetyTest {
                     worker.join(TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS))
                     if (worker.isAlive) fail("Thread '${worker.name}' did not finish.")
                 }
+                // The new instance is this test's to close, also when the round has failed
+                created.get()?.let { last = it }
                 failures.poll()?.let { throw AssertionError("Round $round failed: $it", it) }
-                last = created.get() ?: fail("No instance was created in round $round.")
+                if (last === closing) fail("No instance was created in round $round.")
             }
         } finally {
             if (failures.isEmpty()) last.close()
