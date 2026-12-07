@@ -614,7 +614,7 @@ actual class QuickJs private constructor(
                         try {
                             if (asyncJob.isActive && !pollInterrupt()) {
                                 withEvaluationSession(session) {
-                                    context.invokeJsFunction(promiseFuncs.reject, arrayOf(e))
+                                    rejectAsyncCall(session, promiseFuncs, e)
                                 }
                             }
                         } finally {
@@ -653,6 +653,24 @@ actual class QuickJs private constructor(
                 }
             }
             signalRuntimeProgress()
+        }
+    }
+
+    /**
+     * Rejects the call of an async function with [error]. The call has to end: left pending, it
+     * keeps its script waiting for ever. So when the error cannot be passed to the script, which
+     * takes memory, the evaluation fails with it instead.
+     * Must be called with [jsMutex] held.
+     */
+    private fun rejectAsyncCall(session: EvaluationSession, promiseFuncs: AsyncPromiseFuncs, error: Throwable) {
+        try {
+            context.invokeJsFunction(promiseFuncs.reject, arrayOf(error))
+        } catch (_: Throwable) {
+            jobsMutex.withLockSync {
+                if (ASYNC_CALL_NOT_REJECTED !in session.unhandledRejections) {
+                    session.unhandledRejections[ASYNC_CALL_NOT_REJECTED] = error
+                }
+            }
         }
     }
 
@@ -1210,6 +1228,12 @@ actual class QuickJs private constructor(
     }
 
     actual companion object {
+        /**
+         * Under this key an evaluation session keeps the error of an async function whose call
+         * could not be rejected. No promise has this id.
+         */
+        private const val ASYNC_CALL_NOT_REJECTED = Long.MIN_VALUE
+
         @Throws(QuickJsException::class)
         actual fun create(jobDispatcher: CoroutineDispatcher): QuickJs {
             return QuickJs(

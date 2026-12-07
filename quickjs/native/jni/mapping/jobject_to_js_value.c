@@ -1,4 +1,5 @@
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include "jobject_to_js_value.h"
@@ -526,6 +527,9 @@ static void set_js_error_stack(JNIEnv *env, JSContext *context, JSValue error,
     }
 }
 
+/** How much of a message is kept when all of it does not fit in the memory of the runtime. */
+#define MESSAGE_KEPT 200
+
 JSValue java_throwable_to_js_error(JNIEnv *env, JSContext *context, jthrowable throwable) {
     JSValue error = JS_NewError(context);
 
@@ -545,8 +549,33 @@ JSValue java_throwable_to_js_error(JNIEnv *env, JSContext *context, jthrowable t
                                                            method_throwable_get_message(env));
     if (j_message != NULL) {
         // Set message name
-        JSValue js_message = java_string_to_js_string(env, context, j_message);
-        JS_SetPropertyStr(context, error, "message", js_message);
+        JniUtf8String utf8;
+        if (jni_string_to_utf8(env, j_message, &utf8)) {
+            JSValue js_message = JS_NewStringLen(context, utf8.data, utf8.length);
+            if (JS_IsException(js_message)) {
+                // The message does not fit in the memory the runtime may use. The error is passed
+                // all the same, with the beginning of its message: an error that cannot be passed
+                // leaves the call it was to reject pending, and its script waiting
+                JS_FreeValue(context, JS_GetException(context));
+                size_t kept = utf8.length < MESSAGE_KEPT ? utf8.length : MESSAGE_KEPT;
+                // Not in the middle of a character
+                while (kept > 0 && kept < utf8.length &&
+                       ((unsigned char) utf8.data[kept] & 0xC0) == 0x80) {
+                    kept--;
+                }
+                char shortened[MESSAGE_KEPT + 128];
+                snprintf(shortened, sizeof(shortened),
+                         "%.*s... (the message of %llu bytes did not fit in the memory of the "
+                         "runtime)", (int) kept, utf8.data, (unsigned long long) utf8.length);
+                js_message = JS_NewString(context, shortened);
+            }
+            jni_utf8_string_release(&utf8);
+            if (JS_IsException(js_message)) {
+                JS_FreeValue(context, JS_GetException(context));
+            } else {
+                JS_SetPropertyStr(context, error, "message", js_message);
+            }
+        }
         (*env)->DeleteLocalRef(env, j_message);
     } else {
         JSValue js_message = JS_NewString(context, "");

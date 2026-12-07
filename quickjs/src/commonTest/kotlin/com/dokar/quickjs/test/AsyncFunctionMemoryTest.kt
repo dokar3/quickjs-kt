@@ -226,14 +226,23 @@ class AsyncFunctionMemoryTest {
                     """
                     await (async () => {
                         let rejected = 0;
+                        let other = '';
                         for (let i = 0; i < $calls; i++) {
+                            // Not in the try: the call itself must return, with a promise
+                            const call = tooLarge();
                             try {
-                                await tooLarge();
+                                await call;
+                                other = other || 'a call returned';
                             } catch (e) {
-                                rejected++;
+                                // Rejected for the memory, and not for anything else
+                                if (/out of memory/.test(String(e && e.message))) {
+                                    rejected++;
+                                } else {
+                                    other = other || 'rejected with ' + String(e && e.message).slice(0, 200);
+                                }
                             }
                         }
-                        return rejected + ' rejected, ' + await small();
+                        return rejected + ' rejected, ' + await small() + (other && ', ' + other);
                     })()
                     """.trimIndent()
                 )
@@ -243,6 +252,43 @@ class AsyncFunctionMemoryTest {
             val before = footprint()
             assertEquals("$REJECTED_RESULTS rejected, small", catchRejections(REJECTED_RESULTS))
             assertNothingLeftBehind(before, footprint())
+        }
+    }
+
+    @Test
+    fun errorThatDoesNotFitInMemoryStillRejectsTheCall() = runTest(timeout = TIME_LIMIT) {
+        quickJs {
+            memoryLimit = MEMORY_LIMIT / 4
+            // The message alone is larger than the limit
+            val message = "m".repeat(MEMORY_LIMIT.toInt() / 4 + LARGE_RESULT_LENGTH)
+            asyncFunction("fails") { throw IllegalStateException(message) }
+            asyncFunction("small") { "small" }
+
+            // A call that is left pending keeps the script waiting. A hang ends here: with
+            // nothing left to run, the test's virtual time moves on
+            val caught = withTimeout(WAIT_MILLIS) {
+                evaluate<String>(
+                    """
+                    await (async () => {
+                        const call = fails();
+                        try {
+                            await call;
+                            return 'the call returned';
+                        } catch (e) {
+                            return String(e && e.message).slice(0, 400) + ', ' + await small();
+                        }
+                    })()
+                    """.trimIndent()
+                )
+            }
+
+            // The error arrives with the beginning of its message
+            assertTrue(caught.startsWith("mmmm"), "The call was rejected with: $caught")
+            assertTrue(
+                "did not fit in the memory of the runtime" in caught,
+                "The call was rejected with: $caught",
+            )
+            assertTrue(caught.endsWith(", small"), "The call was rejected with: $caught")
         }
     }
 

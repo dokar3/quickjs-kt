@@ -85,6 +85,9 @@ internal fun newJsString(context: CPointer<JSContext>, text: String): CValue<QJS
     return utf8.usePinned { qjs_new_string_len(context, it.addressOf(0), utf8.size.convert()) }
 }
 
+/** How much of a message is kept when all of it does not fit in the memory of the runtime. */
+private const val MESSAGE_KEPT = 200
+
 @OptIn(ExperimentalForeignApi::class, ExperimentalNativeApi::class)
 internal fun ktErrorToJsError(context: CPointer<JSContext>, error: Throwable): CValue<QJSValue> {
     val jsError = qjs_new_error(context)
@@ -97,8 +100,23 @@ internal fun ktErrorToJsError(context: CPointer<JSContext>, error: Throwable): C
 
     val ktMessage = error.message
     if (ktMessage != null) {
-        val message = newJsString(context, ktMessage)
-        qjs_set_property_str(context, jsError, "message", message)
+        var message = newJsString(context, ktMessage)
+        if (qjs_is_exception(message) == 1) {
+            // The message does not fit in the memory the runtime may use. The error is passed
+            // all the same, with the beginning of its message: an error that cannot be passed
+            // leaves the call it was to reject pending, and its script waiting
+            qjs_free_value(context, qjs_get_exception(context))
+            message = newJsString(
+                context,
+                ktMessage.take(MESSAGE_KEPT) + "... (the message of ${ktMessage.length} characters " +
+                        "did not fit in the memory of the runtime)",
+            )
+        }
+        if (qjs_is_exception(message) == 1) {
+            qjs_free_value(context, qjs_get_exception(context))
+        } else {
+            qjs_set_property_str(context, jsError, "message", message)
+        }
     }
 
     val ktStack = error.getStackTrace()

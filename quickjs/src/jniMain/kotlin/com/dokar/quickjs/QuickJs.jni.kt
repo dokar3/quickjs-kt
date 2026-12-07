@@ -486,6 +486,25 @@ actual class QuickJs private constructor(
         evaluate(context, globals, filename, code, asModule)
     }
 
+    /**
+     * Rejects the call of an async function with [error]. The call has to end: left pending, it
+     * keeps its script waiting for ever. So when the error cannot be passed to the script, which
+     * takes memory, the evaluation fails with it instead.
+     * Must be called with [jsMutex] held.
+     */
+    private fun rejectAsyncCall(session: EvaluationSession, rejectHandle: Long, error: Throwable) {
+        try {
+            // Call reject() on JNI side
+            invokeJsFunction(context = context, globals = globals, handle = rejectHandle, args = arrayOf(error))
+        } catch (_: Throwable) {
+            jobsMutex.withLockSync {
+                if (ASYNC_CALL_NOT_REJECTED !in session.unhandledRejections) {
+                    session.unhandledRejections[ASYNC_CALL_NOT_REJECTED] = error
+                }
+            }
+        }
+    }
+
     /** Coordinates evaluation, root-level locking, and interrupt/cancellation translation. */
     private suspend fun evalAndAwait(evalBlock: suspend () -> Long): Any? {
         ensureNotClosed()
@@ -999,13 +1018,7 @@ actual class QuickJs private constructor(
                         try {
                             if (asyncJob.isActive && !pollInterrupt()) {
                                 withEvaluationSession(session) {
-                                    // Call reject() on JNI side
-                                    invokeJsFunction(
-                                        context = context,
-                                        globals = globals,
-                                        handle = rejectHandle,
-                                        args = arrayOf(e)
-                                    )
+                                    rejectAsyncCall(session, rejectHandle, e)
                                 }
                             }
                         } finally {
@@ -1397,6 +1410,12 @@ actual class QuickJs private constructor(
     }
 
     actual companion object {
+        /**
+         * Under this key an evaluation session keeps the error of an async function whose call
+         * could not be rejected. No promise has this id.
+         */
+        private const val ASYNC_CALL_NOT_REJECTED = Long.MIN_VALUE
+
         private val preloadedClasses: Array<Class<*>> = arrayOf(
             Unit::class.java,
             UByteArray::class.java,
