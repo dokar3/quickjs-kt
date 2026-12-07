@@ -175,8 +175,7 @@ private fun ktArrayToJsArray(
     try {
         for (i in array.indices) {
             val element = array[i]
-            visitOrCircularRefError(visited, element)
-            val jsElement = element.toJsValue(context, visited)
+            val jsElement = element.toJsValueInside(context, visited)
             qjs_set_property_uint32(context, jsArray, i.toUInt(), jsElement)
         }
     } catch (e: Throwable) {
@@ -196,8 +195,7 @@ private fun ktIterableToJsArray(
     val jsArray = qjs_new_array(context)
     try {
         for ((i, element) in iterable.withIndex()) {
-            visitOrCircularRefError(visited, element)
-            val jsElement = element.toJsValue(context, visited)
+            val jsElement = element.toJsValueInside(context, visited)
             qjs_set_property_uint32(context, jsArray, i.toUInt(), jsElement)
         }
     } catch (e: Throwable) {
@@ -217,8 +215,7 @@ private fun ktSetToJsSet(
     val elements = qjs_new_array(context)
     try {
         for ((i, element) in set.withIndex()) {
-            visitOrCircularRefError(visited, element)
-            val jsElement = element.toJsValue(context, visited)
+            val jsElement = element.toJsValueInside(context, visited)
             qjs_set_property_uint32(context, elements, i.toUInt(), jsElement)
         }
     } catch (e: Throwable) {
@@ -248,12 +245,10 @@ private fun ktMapToJsMap(
     try {
         var index = 0
         for ((key, value) in map) {
-            visitOrCircularRefError(visited, key)
-            visitOrCircularRefError(visited, value)
             val entryArray = qjs_new_array(context)
             try {
-                qjs_set_property_uint32(context, entryArray, 0u, key.toJsValue(context, visited))
-                qjs_set_property_uint32(context, entryArray, 1u, value.toJsValue(context, visited))
+                qjs_set_property_uint32(context, entryArray, 0u, key.toJsValueInside(context, visited))
+                qjs_set_property_uint32(context, entryArray, 1u, value.toJsValueInside(context, visited))
                 qjs_set_property_uint32(context, elements, index.toUInt(), entryArray)
             } catch (e: Throwable) {
                 freeJsValues(context, entryArray)
@@ -290,9 +285,7 @@ private fun ktMapToJsObject(
             if (key !is String) {
                 qjsError("Only maps with string keys can be mapped to js objects.")
             }
-            visitOrCircularRefError(visited, value)
-            visitOrCircularRefError(visited, key)
-            qjs_set_property_str(context, jsObject, key, value.toJsValue(context, visited))
+            qjs_set_property_str(context, jsObject, key, value.toJsValueInside(context, visited))
         }
     } catch (e: Throwable) {
         freeJsValues(context, jsObject)
@@ -321,28 +314,35 @@ private fun newJsObjectFromConstructor(
 }
 
 /**
+ * Converts a value that is inside the containers that [path] holds. Fails when the value is one
+ * of them, which is to say when it contains itself. The value is on the path only while it is
+ * converted: a value that is used in two places of an answer does not contain itself.
+ *
  * [Any.identityHashCode] is used to identify objects because [Any.hashCode] will be an
  * infinite recursion on circular-referenced objects. Same for [visit].
  */
-@OptIn(ExperimentalNativeApi::class)
-private fun visitOrCircularRefError(
-    visited: MutableSet<Int>,
-    current: Any?,
-) {
-    current ?: return
-    if (current !is Array<*> &&
-        current !is Iterable<*> &&
-        current !is Set<*> &&
-        current !is Map<*, *> &&
-        current !is JsObject
+@OptIn(ExperimentalForeignApi::class, ExperimentalNativeApi::class)
+private fun Any?.toJsValueInside(
+    context: CPointer<JSContext>,
+    path: MutableSet<Int>,
+): CValue<QJSValue> {
+    if (this == null ||
+        this !is Array<*> &&
+        this !is Iterable<*> &&
+        this !is Set<*> &&
+        this !is Map<*, *> &&
+        this !is JsObject
     ) {
-        return
+        return toJsValue(context, path)
     }
-    val identityHashCode = current.identityHashCode()
-    if (visited.contains(identityHashCode)) {
+    val identityHashCode = this.identityHashCode()
+    if (!path.add(identityHashCode)) {
         circularRefError()
-    } else {
-        visited.add(identityHashCode)
+    }
+    try {
+        return toJsValue(context, path)
+    } finally {
+        path.remove(identityHashCode)
     }
 }
 
