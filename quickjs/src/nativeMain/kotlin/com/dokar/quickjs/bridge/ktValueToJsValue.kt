@@ -12,14 +12,9 @@ import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.cstr
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.reinterpret
-import kotlinx.cinterop.staticCFunction
 import kotlinx.cinterop.toCValues
-import platform.posix.free
-import platform.posix.malloc
-import platform.posix.memcpy
 import platform.posix.uint8_tVar
 import quickjs.JSContext
-import quickjs.JSRuntime
 import quickjs.JS_PROP_C_W_E
 import quickjs.JsNull
 import quickjs.JsUndefined
@@ -34,7 +29,7 @@ import quickjs.qjs_is_exception
 import quickjs.qjs_is_null
 import quickjs.qjs_is_undefined
 import quickjs.qjs_new_array
-import quickjs.qjs_new_array_buffer
+import quickjs.qjs_new_array_buffer_copy
 import quickjs.qjs_new_bool
 import quickjs.qjs_new_error
 import quickjs.qjs_new_float64
@@ -134,22 +129,14 @@ private fun ktByteBufferToJsByteArray(
     size: ULong,
     arrayType: String,
 ): CValue<QJSValue> = memScoped {
-    val allocSize = if (size > 0uL) size else 1uL
-    val cBuffer = malloc(allocSize)?.reinterpret<uint8_tVar>()
-        ?: qjsError("Cannot alloc buffer for byte array.")
-    if (size > 0uL) {
-        memcpy(cBuffer, buffer, size)
-    }
-    val arrayBuffer = qjs_new_array_buffer(
+    // The engine copies the bytes into memory of its own, so the runtime's memory limit counts
+    // them and they are freed with the array buffer.
+    val arrayBuffer = qjs_new_array_buffer_copy(
         ctx = context,
-        buf = cBuffer,
+        buf = buffer.getPointer(this).reinterpret<uint8_tVar>(),
         len = size,
-        free_func = staticCFunction(::freeJsArrayBuffer),
-        opaque = null,
-        is_shared = 0,
     )
     if (qjs_is_exception(arrayBuffer) == 1) {
-        free(cBuffer)
         return@memScoped arrayBuffer
     }
     try {
@@ -157,16 +144,6 @@ private fun ktByteBufferToJsByteArray(
     } finally {
         qjs_free_value(context, arrayBuffer)
     }
-}
-
-@Suppress("UNUSED_PARAMETER")
-@OptIn(ExperimentalForeignApi::class)
-private fun freeJsArrayBuffer(
-    runtime: CPointer<JSRuntime>?,
-    opaque: kotlinx.cinterop.COpaquePointer?,
-    ptr: kotlinx.cinterop.COpaquePointer?
-) {
-    free(ptr)
 }
 
 @OptIn(ExperimentalForeignApi::class)
