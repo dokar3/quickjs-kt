@@ -52,9 +52,102 @@ static int enter_container(JSContext *context, jobject container) {
     return 1;
 }
 
-/** Takes the innermost container off the path, and hands on what it was converted to. */
-static JSValue leave_container(JSValue converted) {
+/**
+ * How often containers that were converted before may be converted again in one value: this many
+ * times, or CONVERTED_AGAIN_PER_CONTAINER times for every container of the value if that is more.
+ *
+ * A container that is used in two places is converted twice, to two values that a script can
+ * change apart. A few containers that are used in each other again and again are as many values as
+ * a tree without shared parts would be, 2^30 for thirty lists that each hold the one before twice.
+ */
+#define MAX_CONVERTED_AGAIN 1048576
+#define CONVERTED_AGAIN_PER_CONTAINER 8
+
+/**
+ * The identity hash codes of the containers of the value under way whose conversion is over: a
+ * table with open addressing, 0 where a place is free. Two containers can have the same hash
+ * code. One of them is then counted as converted again, which the allowance above has room for.
+ */
+static __thread jint *converted_hashes = NULL;
+static __thread uint32_t converted_capacity = 0;
+static __thread uint32_t converted_count = 0;
+static __thread int64_t converted_again = 0;
+
+static void forget_converted(void) {
+    free(converted_hashes);
+    converted_hashes = NULL;
+    converted_capacity = 0;
+    converted_count = 0;
+    converted_again = 0;
+}
+
+/** Notes a hash code. Says whether it was noted before. */
+static int converted_before(jint hash) {
+    if (hash == 0) {
+        hash = 1;
+    }
+    if (converted_count * 2 >= converted_capacity) {
+        uint32_t capacity = converted_capacity == 0 ? 64 : converted_capacity * 2;
+        jint *hashes = calloc(capacity, sizeof(jint));
+        if (hashes == NULL) {
+            // Not noted: the value is converted as if nothing in it were used twice
+            return 0;
+        }
+        for (uint32_t i = 0; i < converted_capacity; i++) {
+            jint moved = converted_hashes[i];
+            if (moved != 0) {
+                uint32_t at = ((uint32_t) moved * 2654435761u) & (capacity - 1);
+                while (hashes[at] != 0) {
+                    at = (at + 1) & (capacity - 1);
+                }
+                hashes[at] = moved;
+            }
+        }
+        free(converted_hashes);
+        converted_hashes = hashes;
+        converted_capacity = capacity;
+    }
+    uint32_t at = ((uint32_t) hash * 2654435761u) & (converted_capacity - 1);
+    while (converted_hashes[at] != 0) {
+        if (converted_hashes[at] == hash) {
+            return 1;
+        }
+        at = (at + 1) & (converted_capacity - 1);
+    }
+    converted_hashes[at] = hash;
+    converted_count++;
+    return 0;
+}
+
+/**
+ * Takes the innermost container off the path, and hands on what it was converted to: or an error,
+ * when containers that were converted before have been converted again too often.
+ */
+static JSValue leave_container(JNIEnv *env, JSContext *context, JSValue converted) {
     container_depth--;
+    if (container_depth == 0) {
+        // The outermost container: the value is over
+        forget_converted();
+        return converted;
+    }
+    if (JS_IsException(converted)) {
+        return converted;
+    }
+    jint hash = (*env)->CallStaticIntMethod(env, cls_system(env),
+                                            method_system_identity_hash_code(env),
+                                            container_path[container_depth]);
+    if (converted_before(hash)) {
+        converted_again++;
+        if (converted_again > MAX_CONVERTED_AGAIN &&
+            converted_again > CONVERTED_AGAIN_PER_CONTAINER * (int64_t) converted_count) {
+            JS_FreeValue(context, converted);
+            JS_ThrowRangeError(context,
+                               "The value uses the same lists, sets, maps or arrays in too many "
+                               "places to be converted: they were converted again %lld times.",
+                               (long long) converted_again);
+            return JS_EXCEPTION;
+        }
+    }
     return converted;
 }
 
@@ -75,6 +168,9 @@ int visit_or_circular_ref_error(JNIEnv *env, JSContext *context,
 JSValue java_list_to_js_array(JNIEnv *env, JSContext *context,
                               jobject visited_set, jobject java_list) {
     JSValue js_array = JS_NewArray(context);
+    if (JS_IsException(js_array)) {
+        return JS_EXCEPTION;
+    }
     jmethodID method_get = method_list_get(env);
     jint size = (*env)->CallIntMethod(env, java_list, method_list_size(env));
     int has_exception = 0;
@@ -87,9 +183,9 @@ JSValue java_list_to_js_array(JNIEnv *env, JSContext *context,
             break;
         }
         JSValue js_element = jobject_to_js_value(env, context, visited_set, element);
-        if (!JS_IsException(js_element)) {
-            JS_SetPropertyUint32(context, js_array, i, js_element);
-        } else {
+        // The engine frees the element when it cannot set it, and leaves its error
+        if (JS_IsException(js_element) ||
+            JS_SetPropertyUint32(context, js_array, i, js_element) < 0) {
             has_exception = 1;
         }
         (*env)->DeleteLocalRef(env, element);
@@ -132,6 +228,10 @@ JSValue java_set_to_js_set(JNIEnv *env, JSContext *context,
     jmethodID method_next = method_iterator_next(env);
 
     JSValue js_array = JS_NewArray(context);
+    if (JS_IsException(js_array)) {
+        (*env)->DeleteLocalRef(env, iterator);
+        return JS_EXCEPTION;
+    }
     uint32_t index = 0;
 
     while ((*env)->CallBooleanMethod(env, iterator, method_has_next)) {
@@ -150,7 +250,12 @@ JSValue java_set_to_js_set(JNIEnv *env, JSContext *context,
             (*env)->DeleteLocalRef(env, iterator);
             return JS_EXCEPTION;
         }
-        JS_SetPropertyUint32(context, js_array, index, item);
+        if (JS_SetPropertyUint32(context, js_array, index, item) < 0) {
+            JS_FreeValue(context, js_array);
+            (*env)->DeleteLocalRef(env, key);
+            (*env)->DeleteLocalRef(env, iterator);
+            return JS_EXCEPTION;
+        }
         (*env)->DeleteLocalRef(env, key);
         index++;
     }
@@ -178,6 +283,11 @@ JSValue java_map_to_js_map(JNIEnv *env, JSContext *context,
     jmethodID method_get_val = method_map_entry_get_value(env);
 
     JSValue js_array = JS_NewArray(context);
+    if (JS_IsException(js_array)) {
+        (*env)->DeleteLocalRef(env, iterator);
+        (*env)->DeleteLocalRef(env, entry_set);
+        return JS_EXCEPTION;
+    }
     uint32_t index = 0;
 
     while ((*env)->CallBooleanMethod(env, iterator, method_has_next)) {
@@ -231,10 +341,31 @@ JSValue java_map_to_js_map(JNIEnv *env, JSContext *context,
         }
 
         JSValue js_entry = JS_NewArray(context);
-        JS_SetPropertyUint32(context, js_entry, 0, js_key);
-        JS_SetPropertyUint32(context, js_entry, 1, js_value);
-
-        JS_SetPropertyUint32(context, js_array, index, js_entry);
+        int entry_failed = JS_IsException(js_entry);
+        if (entry_failed) {
+            JS_FreeValue(context, js_key);
+            JS_FreeValue(context, js_value);
+        } else {
+            // Both are set, so that the engine has freed both when one of them fails
+            entry_failed = JS_SetPropertyUint32(context, js_entry, 0, js_key) < 0;
+            if (JS_SetPropertyUint32(context, js_entry, 1, js_value) < 0) {
+                entry_failed = 1;
+            }
+            if (entry_failed) {
+                JS_FreeValue(context, js_entry);
+            } else {
+                entry_failed = JS_SetPropertyUint32(context, js_array, index, js_entry) < 0;
+            }
+        }
+        if (entry_failed) {
+            JS_FreeValue(context, js_array);
+            (*env)->DeleteLocalRef(env, entry);
+            (*env)->DeleteLocalRef(env, key);
+            (*env)->DeleteLocalRef(env, value);
+            (*env)->DeleteLocalRef(env, iterator);
+            (*env)->DeleteLocalRef(env, entry_set);
+            return JS_EXCEPTION;
+        }
 
         (*env)->DeleteLocalRef(env, entry);
         (*env)->DeleteLocalRef(env, key);
@@ -442,6 +573,11 @@ JSValue java_map_to_js_object(JNIEnv *env, JSContext *context,
     jmethodID method_get_val = method_map_entry_get_value(env);
 
     JSValue js_object = JS_NewObject(context);
+    if (JS_IsException(js_object)) {
+        (*env)->DeleteLocalRef(env, iterator);
+        (*env)->DeleteLocalRef(env, entry_set);
+        return JS_EXCEPTION;
+    }
 
     while ((*env)->CallBooleanMethod(env, iterator, method_has_next)) {
         jobject entry = (*env)->CallObjectMethod(env, iterator, method_next);
@@ -507,13 +643,19 @@ JSValue java_map_to_js_object(JNIEnv *env, JSContext *context,
             (*env)->DeleteLocalRef(env, entry_set);
             return js_value;
         }
-        JS_SetProperty(context, js_object, js_key, js_value);
+        int set = JS_SetProperty(context, js_object, js_key, js_value);
         JS_FreeAtom(context, js_key);
 
         jni_utf8_string_release(&str_key);
         (*env)->DeleteLocalRef(env, entry);
         (*env)->DeleteLocalRef(env, key);
         (*env)->DeleteLocalRef(env, value);
+        if (set < 0) {
+            JS_FreeValue(context, js_object);
+            (*env)->DeleteLocalRef(env, iterator);
+            (*env)->DeleteLocalRef(env, entry_set);
+            return JS_EXCEPTION;
+        }
     }
 
     (*env)->DeleteLocalRef(env, iterator);
@@ -617,7 +759,7 @@ JSValue jobject_to_js_value(JNIEnv *env, JSContext *context, jobject visited_set
     if ((*env)->IsSameObject(env, cls, cls_js_object(env))) {
         (*env)->DeleteLocalRef(env, cls);
         return enter_container(context, value)
-               ? leave_container(java_map_to_js_object(env, context, visited_set, value))
+               ? leave_container(env, context, java_map_to_js_object(env, context, visited_set, value))
                : JS_EXCEPTION;
     }
     if (has_cls_ubyte_array() && (*env)->IsSameObject(env, cls, cls_ubyte_array(env))) {
@@ -629,19 +771,19 @@ JSValue jobject_to_js_value(JNIEnv *env, JSContext *context, jobject visited_set
     if ((*env)->IsAssignableFrom(env, cls, cls_list(env))) {
         (*env)->DeleteLocalRef(env, cls);
         return enter_container(context, value)
-               ? leave_container(java_list_to_js_array(env, context, visited_set, value))
+               ? leave_container(env, context, java_list_to_js_array(env, context, visited_set, value))
                : JS_EXCEPTION;
     }
     if ((*env)->IsAssignableFrom(env, cls, cls_map(env))) {
         (*env)->DeleteLocalRef(env, cls);
         return enter_container(context, value)
-               ? leave_container(java_map_to_js_map(env, context, visited_set, value))
+               ? leave_container(env, context, java_map_to_js_map(env, context, visited_set, value))
                : JS_EXCEPTION;
     }
     if ((*env)->IsAssignableFrom(env, cls, cls_set(env))) {
         (*env)->DeleteLocalRef(env, cls);
         return enter_container(context, value)
-               ? leave_container(java_set_to_js_set(env, context, visited_set, value))
+               ? leave_container(env, context, java_set_to_js_set(env, context, visited_set, value))
                : JS_EXCEPTION;
     }
     if ((*env)->IsAssignableFrom(env, cls, cls_throwable(env))) {
@@ -724,6 +866,9 @@ JSValue jobject_to_js_value(JNIEnv *env, JSContext *context, jobject visited_set
         jni_utf8_string_release(&cls_name);
         int size = (*env)->GetArrayLength(env, value);
         JSValue js_array = JS_NewArray(context);
+        if (JS_IsException(js_array)) {
+            return JS_EXCEPTION;
+        }
         int entered = enter_container(context, value);
         int has_exception = !entered;
         for (uint32_t i = 0; i < size && !has_exception; i++) {
@@ -735,21 +880,17 @@ JSValue jobject_to_js_value(JNIEnv *env, JSContext *context, jobject visited_set
                 break;
             }
             JSValue js_element = jobject_to_js_value(env, context, visited_set, element);
-            if (!JS_IsException(js_element)) {
-                JS_SetPropertyUint32(context, js_array, i, js_element);
-            } else {
+            if (JS_IsException(js_element) ||
+                JS_SetPropertyUint32(context, js_array, i, js_element) < 0) {
                 has_exception = 1;
             }
             (*env)->DeleteLocalRef(env, element);
         }
-        if (entered) {
-            container_depth--;
-        }
         if (has_exception) {
             JS_FreeValue(context, js_array);
-            return JS_EXCEPTION;
+            js_array = JS_EXCEPTION;
         }
-        return js_array;
+        return entered ? leave_container(env, context, js_array) : js_array;
     } else {
         JS_ThrowTypeError(context, "Cannot convert java type '%s' to a js value.", cls_name.data);
         result = JS_EXCEPTION;

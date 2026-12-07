@@ -53,6 +53,34 @@ class SharedValuesTest {
     }
 
     @Test
+    fun valueUsedInManyPlacesIsNotRefused() = runTest {
+        quickJs {
+            val shared = listOf(1, 2)
+            function("sameListManyTimes") { List(MANY) { shared } }
+
+            assertEquals(MANY, evaluate<Int>("sameListManyTimes().length"))
+            assertEquals("[1,2]", evaluate<String>("JSON.stringify(sameListManyTimes()[${MANY - 1}])"))
+        }
+    }
+
+    @Test
+    fun fewValuesUsedInEachOtherAgainAndAgainAreRefused() = runTest {
+        quickJs {
+            // Thirty-one lists, each with the one before in it twice. Converted place by place
+            // that is 2^30 lists: it has to be given up, and long before the memory is
+            function("doubled") {
+                var list: List<Any?> = listOf(0)
+                repeat(30) { list = listOf(list, list) }
+                list
+            }
+
+            assertFails { evaluate<Any?>("doubled()") }
+                .also { assertContains(it.message!!, "in too many places") }
+            assertEquals(2, evaluate<Int>("1 + 1"))
+        }
+    }
+
+    @Test
     fun valueThatContainsItselfIsStillRefused() = runTest {
         quickJs {
             function("throughAnother") {

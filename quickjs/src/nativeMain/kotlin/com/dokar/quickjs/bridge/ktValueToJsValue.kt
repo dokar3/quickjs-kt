@@ -49,7 +49,7 @@ import quickjs.qjs_set_property_uint32
 @OptIn(ExperimentalForeignApi::class)
 internal fun <T : Any?> T.toJsValue(
     context: CPointer<JSContext>,
-    visited: MutableSet<Int>? = null,
+    visited: ContainersUnderWay? = null,
 ): CValue<QJSValue> {
     val value = this ?: return JsNull()
     return when (value) {
@@ -64,11 +64,11 @@ internal fun <T : Any?> T.toJsValue(
         is String -> newJsString(context, value)
         is ByteArray -> ktByteArrayToJsInt8Array(context, value)
         is UByteArray -> ktUByteArrayToJsUint8Array(context, value)
-        is Array<*> -> ktArrayToJsArray(context, value, visited ?: mutableSetOf())
-        is Set<*> -> ktSetToJsSet(context, value, visited ?: mutableSetOf())
-        is JsObject -> ktMapToJsObject(context, value, visited ?: mutableSetOf())
-        is Map<*, *> -> ktMapToJsMap(context, value, visited ?: mutableSetOf())
-        is Iterable<*> -> ktIterableToJsArray(context, value, visited ?: mutableSetOf())
+        is Array<*> -> ktArrayToJsArray(context, value, visited ?: ContainersUnderWay())
+        is Set<*> -> ktSetToJsSet(context, value, visited ?: ContainersUnderWay())
+        is JsObject -> ktMapToJsObject(context, value, visited ?: ContainersUnderWay())
+        is Map<*, *> -> ktMapToJsMap(context, value, visited ?: ContainersUnderWay())
+        is Iterable<*> -> ktIterableToJsArray(context, value, visited ?: ContainersUnderWay())
         is Throwable -> ktErrorToJsError(context, value)
         else -> qjsError("Cannot convert kotlin type '${value::class.qualifiedName}' to a js value.")
     }
@@ -164,19 +164,80 @@ private fun ktByteBufferToJsByteArray(
     }
 }
 
+/**
+ * What the conversion of one value to JavaScript keeps of the containers (arrays, lists, sets,
+ * maps, objects) in it. Containers are known by [Any.identityHashCode]: [Any.hashCode] would not
+ * end for a container that contains itself.
+ */
+internal class ContainersUnderWay {
+    /** The containers whose conversion is under way: one that is found in here contains itself. */
+    val path = HashSet<Int>()
+
+    /** The containers whose conversion is over. */
+    private val converted = HashSet<Int>()
+
+    /** How many conversions were of a container that had been converted before. */
+    private var convertedAgain = 0L
+
+    /**
+     * To be called when the conversion of a container is over. A container that is used in two
+     * places is converted twice, to two values that a script can change apart. A few containers
+     * that are used in each other again and again are as many values as a tree without shared
+     * parts would be, 2^30 for thirty lists that each hold the one before twice. So there is an
+     * end to it: [MAX_CONVERTED_AGAIN] such conversions, or [CONVERTED_AGAIN_PER_CONTAINER] for
+     * every container of the value if that is more.
+     */
+    @OptIn(ExperimentalNativeApi::class)
+    fun converted(container: Any) {
+        if (converted.add(container.identityHashCode())) return
+        convertedAgain++
+        if (convertedAgain > MAX_CONVERTED_AGAIN &&
+            convertedAgain > CONVERTED_AGAIN_PER_CONTAINER * converted.size
+        ) {
+            qjsError(
+                "The value uses the same lists, sets, maps or arrays in too many places to be " +
+                        "converted: they were converted again $convertedAgain times."
+            )
+        }
+    }
+
+    private companion object {
+        const val MAX_CONVERTED_AGAIN = 1_048_576L
+        const val CONVERTED_AGAIN_PER_CONTAINER = 8L
+    }
+}
+
+/**
+ * The value, when the engine has made it. Throws the error of the engine when it has not: a
+ * container must not go on with a part that is missing, and nothing must be left pending in the
+ * engine for whatever runs there next. The engine fails when the memory limit is reached.
+ */
+@OptIn(ExperimentalForeignApi::class)
+private fun CValue<QJSValue>.orEngineError(context: CPointer<JSContext>): CValue<QJSValue> {
+    if (qjs_is_exception(this) == 1) throw takePendingException(context)
+    return this
+}
+
+/** Throws the error of the engine when setting a property or an element has failed. */
+@OptIn(ExperimentalForeignApi::class)
+private fun checkSet(context: CPointer<JSContext>, result: Int) {
+    if (result < 0) throw takePendingException(context)
+}
+
 @OptIn(ExperimentalForeignApi::class)
 private fun ktArrayToJsArray(
     context: CPointer<JSContext>,
     array: Array<*>,
-    visited: MutableSet<Int>,
+    visited: ContainersUnderWay,
 ): CValue<QJSValue> {
-    if (visited.isEmpty()) visit(visited, array)
-    val jsArray = qjs_new_array(context)
+    if (visited.path.isEmpty()) visit(visited, array)
+    val jsArray = qjs_new_array(context).orEngineError(context)
     try {
         for (i in array.indices) {
             val element = array[i]
             val jsElement = element.toJsValueInside(context, visited)
-            qjs_set_property_uint32(context, jsArray, i.toUInt(), jsElement)
+            // The engine frees the element when it cannot set it
+            checkSet(context, qjs_set_property_uint32(context, jsArray, i.toUInt(), jsElement))
         }
     } catch (e: Throwable) {
         freeJsValues(context, jsArray)
@@ -189,14 +250,14 @@ private fun ktArrayToJsArray(
 private fun ktIterableToJsArray(
     context: CPointer<JSContext>,
     iterable: Iterable<*>,
-    visited: MutableSet<Int>,
+    visited: ContainersUnderWay,
 ): CValue<QJSValue> {
-    if (visited.isEmpty()) visit(visited, iterable)
-    val jsArray = qjs_new_array(context)
+    if (visited.path.isEmpty()) visit(visited, iterable)
+    val jsArray = qjs_new_array(context).orEngineError(context)
     try {
         for ((i, element) in iterable.withIndex()) {
             val jsElement = element.toJsValueInside(context, visited)
-            qjs_set_property_uint32(context, jsArray, i.toUInt(), jsElement)
+            checkSet(context, qjs_set_property_uint32(context, jsArray, i.toUInt(), jsElement))
         }
     } catch (e: Throwable) {
         freeJsValues(context, jsArray)
@@ -209,14 +270,14 @@ private fun ktIterableToJsArray(
 private fun ktSetToJsSet(
     context: CPointer<JSContext>,
     set: Set<*>,
-    visited: MutableSet<Int>,
+    visited: ContainersUnderWay,
 ): CValue<QJSValue> = memScoped {
-    if (visited.isEmpty()) visit(visited, set)
-    val elements = qjs_new_array(context)
+    if (visited.path.isEmpty()) visit(visited, set)
+    val elements = qjs_new_array(context).orEngineError(context)
     try {
         for ((i, element) in set.withIndex()) {
             val jsElement = element.toJsValueInside(context, visited)
-            qjs_set_property_uint32(context, elements, i.toUInt(), jsElement)
+            checkSet(context, qjs_set_property_uint32(context, elements, i.toUInt(), jsElement))
         }
     } catch (e: Throwable) {
         freeJsValues(context, elements)
@@ -228,7 +289,7 @@ private fun ktSetToJsSet(
             constructorName = "Set",
             argc = 1,
             argv = allocArrayOf(elements),
-        )
+        ).orEngineError(context)
     } finally {
         freeJsValues(context, elements)
     }
@@ -238,20 +299,23 @@ private fun ktSetToJsSet(
 private fun ktMapToJsMap(
     context: CPointer<JSContext>,
     map: Map<*, *>,
-    visited: MutableSet<Int>,
+    visited: ContainersUnderWay,
 ): CValue<QJSValue> = memScoped {
-    if (visited.isEmpty()) visit(visited, map)
-    val elements = qjs_new_array(context)
+    if (visited.path.isEmpty()) visit(visited, map)
+    val elements = qjs_new_array(context).orEngineError(context)
     try {
         var index = 0
         for ((key, value) in map) {
-            val entryArray = qjs_new_array(context)
+            var entryArray: CValue<QJSValue>? = qjs_new_array(context).orEngineError(context)
             try {
-                qjs_set_property_uint32(context, entryArray, 0u, key.toJsValueInside(context, visited))
-                qjs_set_property_uint32(context, entryArray, 1u, value.toJsValueInside(context, visited))
-                qjs_set_property_uint32(context, elements, index.toUInt(), entryArray)
+                val entry = entryArray!!
+                checkSet(context, qjs_set_property_uint32(context, entry, 0u, key.toJsValueInside(context, visited)))
+                checkSet(context, qjs_set_property_uint32(context, entry, 1u, value.toJsValueInside(context, visited)))
+                // The entry is the engine's from here on, also when it cannot be set
+                entryArray = null
+                checkSet(context, qjs_set_property_uint32(context, elements, index.toUInt(), entry))
             } catch (e: Throwable) {
-                freeJsValues(context, entryArray)
+                entryArray?.let { freeJsValues(context, it) }
                 throw e
             }
             index += 1
@@ -266,7 +330,7 @@ private fun ktMapToJsMap(
             constructorName = "Map",
             argc = 1,
             argv = allocArrayOf(elements),
-        )
+        ).orEngineError(context)
     } finally {
         freeJsValues(context, elements)
     }
@@ -276,16 +340,16 @@ private fun ktMapToJsMap(
 private fun ktMapToJsObject(
     context: CPointer<JSContext>,
     map: Map<*, *>,
-    visited: MutableSet<Int>,
+    visited: ContainersUnderWay,
 ): CValue<QJSValue> = memScoped {
-    if (visited.isEmpty()) visit(visited, map)
-    val jsObject = qjs_new_object(context)
+    if (visited.path.isEmpty()) visit(visited, map)
+    val jsObject = qjs_new_object(context).orEngineError(context)
     try {
         for ((key, value) in map) {
             if (key !is String) {
                 qjsError("Only maps with string keys can be mapped to js objects.")
             }
-            qjs_set_property_str(context, jsObject, key, value.toJsValueInside(context, visited))
+            checkSet(context, qjs_set_property_str(context, jsObject, key, value.toJsValueInside(context, visited)))
         }
     } catch (e: Throwable) {
         freeJsValues(context, jsObject)
@@ -314,17 +378,16 @@ private fun newJsObjectFromConstructor(
 }
 
 /**
- * Converts a value that is inside the containers that [path] holds. Fails when the value is one
- * of them, which is to say when it contains itself. The value is on the path only while it is
+ * Converts a value that is inside the containers that [containers] holds. Fails when the value is
+ * one of them, which is to say when it contains itself. The value is on the path only while it is
  * converted: a value that is used in two places of an answer does not contain itself.
  *
- * [Any.identityHashCode] is used to identify objects because [Any.hashCode] will be an
- * infinite recursion on circular-referenced objects. Same for [visit].
+ * Fails also when the engine could not make the value, with the error of the engine.
  */
 @OptIn(ExperimentalForeignApi::class, ExperimentalNativeApi::class)
 private fun Any?.toJsValueInside(
     context: CPointer<JSContext>,
-    path: MutableSet<Int>,
+    containers: ContainersUnderWay,
 ): CValue<QJSValue> {
     if (this == null ||
         this !is Array<*> &&
@@ -333,24 +396,31 @@ private fun Any?.toJsValueInside(
         this !is Map<*, *> &&
         this !is JsObject
     ) {
-        return toJsValue(context, path)
+        return toJsValue(context, containers).orEngineError(context)
     }
     val identityHashCode = this.identityHashCode()
-    if (!path.add(identityHashCode)) {
+    if (!containers.path.add(identityHashCode)) {
         circularRefError()
     }
-    try {
-        return toJsValue(context, path)
+    val jsValue = try {
+        toJsValue(context, containers).orEngineError(context)
     } finally {
-        path.remove(identityHashCode)
+        containers.path.remove(identityHashCode)
     }
+    try {
+        containers.converted(this)
+    } catch (e: Throwable) {
+        freeJsValues(context, jsValue)
+        throw e
+    }
+    return jsValue
 }
 
 @OptIn(ExperimentalNativeApi::class)
 private fun visit(
-    visited: MutableSet<Int>,
+    visited: ContainersUnderWay,
     current: Any?
 ) {
     current ?: return
-    visited.add(current.identityHashCode())
+    visited.path.add(current.identityHashCode())
 }

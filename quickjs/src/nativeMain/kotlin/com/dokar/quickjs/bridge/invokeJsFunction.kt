@@ -10,6 +10,7 @@ import quickjs.JSContext
 import quickjs.JS_GetRuntime
 import quickjs.JS_HasException
 import quickjs.JS_TAG_NULL
+import quickjs.JS_TAG_UNINITIALIZED
 import quickjs.JsNull
 import quickjs.JsValueGetNormTag
 import quickjs.QJSValue
@@ -69,8 +70,18 @@ internal fun CPointer<JSContext>.invokeJsFunction(
 @OptIn(ExperimentalForeignApi::class)
 private fun throwPendingException(context: CPointer<JSContext>) {
     if (JS_HasException(context) == 0) return
-    throw qjs_get_exception(context).use(context) {
-        if (JsValueGetNormTag(this) == JS_TAG_NULL) {
+    throw takePendingException(context)
+}
+
+/**
+ * Takes the exception QuickJS left in [context] out of it, as a Kotlin exception. It is a bare
+ * null when the engine had no memory for an error either.
+ */
+@OptIn(ExperimentalForeignApi::class)
+internal fun takePendingException(context: CPointer<JSContext>): Throwable {
+    return qjs_get_exception(context).use(context) {
+        val tag = JsValueGetNormTag(this)
+        if (tag == JS_TAG_NULL || tag == JS_TAG_UNINITIALIZED) {
             QuickJsException("InternalError: out of memory")
         } else {
             jsErrorToKtError(context, this)
