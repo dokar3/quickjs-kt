@@ -1053,6 +1053,13 @@ Java_com_dokar_quickjs_QuickJs_invokeJsFunction(JNIEnv *env,
             }
             (*env)->DeleteLocalRef(env, element);
 
+            // The value cannot be passed to JavaScript. Throw the reason to the caller, which
+            // rejects the call with it. Left in the context it would fail whatever runs there
+            // next, and the call would never be settled.
+            if (!(*env)->ExceptionCheck(env)) {
+                check_js_context_exception(env, context);
+            }
+
             pthread_mutex_unlock(&globals->js_mutex);
 
             return;
