@@ -191,6 +191,11 @@ static inline uint8_t *qjs_get_array_buffer(JSContext *ctx, size_t *psize, QJSVa
     return JS_GetArrayBuffer(ctx, psize, obj.raw);
 }
 
+static inline QJSValue qjs_get_typed_array_buffer(JSContext *ctx, QJSValue obj, size_t *pbyte_offset,
+                                                   size_t *pbyte_length, size_t *pbytes_per_element) {
+    return qjs_wrap(JS_GetTypedArrayBuffer(ctx, obj.raw, pbyte_offset, pbyte_length, pbytes_per_element));
+}
+
 static inline QJSValue qjs_get_exception(JSContext *ctx) {
     return qjs_wrap(JS_GetException(ctx));
 }

@@ -17,6 +17,7 @@ import kotlinx.cinterop.alloc
 import kotlinx.cinterop.allocArrayOfPointersTo
 import kotlinx.cinterop.get
 import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.plus
 import kotlinx.cinterop.pointed
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.readBytes
@@ -60,6 +61,7 @@ import quickjs.qjs_get_own_property_names
 import quickjs.qjs_get_property
 import quickjs.qjs_get_property_str
 import quickjs.qjs_get_property_uint32
+import quickjs.qjs_get_typed_array_buffer
 import quickjs.qjs_is_array
 import quickjs.qjs_is_error
 import quickjs.qjs_is_exception
@@ -251,15 +253,24 @@ private fun jsInt8ArrayToKtByteArray(
     context: CPointer<JSContext>,
     array: CValue<QJSValue>
 ): ByteArray = memScoped {
+    // An array made with subarray(), or laid over a part of a buffer, shares the buffer of the
+    // whole. What it shows is the part from its offset on, of its own length.
+    val offset = alloc<size_tVar>()
     val length = alloc<size_tVar>()
-    val arrayBuffer = qjs_get_property_str(context, array, "buffer")
-    val cBuffer = qjs_get_array_buffer(context, length.ptr, arrayBuffer)
-    if (cBuffer == null) {
+    val size = alloc<size_tVar>()
+    val arrayBuffer = qjs_get_typed_array_buffer(context, array, offset.ptr, length.ptr, null)
+    val cBuffer = if (qjs_is_exception(arrayBuffer) == 1) {
+        qjs_free_value(context, qjs_get_exception(context))
+        null
+    } else {
+        qjs_get_array_buffer(context, size.ptr, arrayBuffer)
+    }
+    if (cBuffer == null || offset.value > size.value || length.value > size.value - offset.value) {
         qjs_free_value(context, arrayBuffer)
         qjsError("Cannot read array buffer.")
     }
     try {
-        cBuffer.readBytes(length.value.toInt())
+        (cBuffer + offset.value.toLong())!!.readBytes(length.value.toInt())
     } finally {
         qjs_free_value(context, arrayBuffer)
     }
