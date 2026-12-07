@@ -18,7 +18,6 @@ import kotlinx.cinterop.plus
 import kotlinx.cinterop.pointed
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.readBytes
-import kotlinx.cinterop.toKStringFromUtf8
 import kotlinx.cinterop.value
 import platform.posix.double_tVar
 import platform.posix.int32_tVar
@@ -69,7 +68,7 @@ import quickjs.qjs_is_string
 import quickjs.qjs_is_undefined
 import quickjs.qjs_json_stringify
 import quickjs.qjs_to_bool
-import quickjs.qjs_to_c_string
+import quickjs.qjs_to_c_string_len
 import quickjs.qjs_to_float64
 import quickjs.qjs_to_int32
 import quickjs.qjs_to_int64
@@ -146,12 +145,7 @@ private fun CValue<QJSValue>.convert(context: CPointer<JSContext>): Any? {
             }
         }
 
-        qjs_is_string(this) == 1 -> {
-            val buffer = qjs_to_c_string(context, this) ?: return null
-            val string = buffer.toKStringFromUtf8()
-            JS_FreeCString(context, buffer)
-            string
-        }
+        qjs_is_string(this) == 1 -> readText(context)
 
         tag == JS_TAG_FUNCTION_BYTECODE || tag == JS_TAG_MODULE -> {
             memScoped {
@@ -231,10 +225,22 @@ private fun CValue<QJSValue>.constructorAmong(
 internal fun CValue<QJSValue>.toKtString(context: CPointer<JSContext>): String? {
     val tag = JsValueGetNormTag(this)
     if (tag == JS_TAG_NULL || tag == JS_TAG_UNDEFINED) return null
-    val buffer = qjs_to_c_string(context, this) ?: return null
-    val string = buffer.toKStringFromUtf8()
-    JS_FreeCString(context, buffer)
-    return string
+    return readText(context)
+}
+
+/**
+ * The text of a JS value. Its length comes from the engine: read as a C string, the text would end
+ * at its first zero character.
+ */
+@OptIn(ExperimentalForeignApi::class)
+private fun CValue<QJSValue>.readText(context: CPointer<JSContext>): String? = memScoped {
+    val length = alloc<size_tVar>()
+    val buffer = qjs_to_c_string_len(context, length.ptr, this@readText) ?: return null
+    try {
+        decodeFromEngine(buffer.readBytes(length.value.toInt()))
+    } finally {
+        JS_FreeCString(context, buffer)
+    }
 }
 
 @OptIn(ExperimentalForeignApi::class)

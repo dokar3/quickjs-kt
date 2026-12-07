@@ -4,15 +4,20 @@ import com.dokar.quickjs.binding.JsObject
 import com.dokar.quickjs.qjsError
 import com.dokar.quickjs.util.allocArrayOf
 import com.dokar.quickjs.util.freeJsValues
+import kotlin.experimental.ExperimentalNativeApi
+import kotlin.native.identityHashCode
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.CValue
 import kotlinx.cinterop.CValues
 import kotlinx.cinterop.CValuesRef
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.convert
 import kotlinx.cinterop.cstr
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.toCValues
+import kotlinx.cinterop.usePinned
 import platform.posix.uint8_tVar
 import quickjs.JSContext
 import quickjs.JS_PROP_C_W_E
@@ -37,10 +42,9 @@ import quickjs.qjs_new_int32
 import quickjs.qjs_new_int64
 import quickjs.qjs_new_object
 import quickjs.qjs_new_string
+import quickjs.qjs_new_string_len
 import quickjs.qjs_set_property_str
 import quickjs.qjs_set_property_uint32
-import kotlin.experimental.ExperimentalNativeApi
-import kotlin.native.identityHashCode
 
 @OptIn(ExperimentalForeignApi::class)
 internal fun <T : Any?> T.toJsValue(
@@ -57,7 +61,7 @@ internal fun <T : Any?> T.toJsValue(
         is Long -> qjs_new_int64(context, value)
         is Float -> qjs_new_float64(context, value.toDouble())
         is Double -> qjs_new_float64(context, value)
-        is String -> qjs_new_string(context, value.cstr)
+        is String -> newJsString(context, value)
         is ByteArray -> ktByteArrayToJsInt8Array(context, value)
         is UByteArray -> ktUByteArrayToJsUint8Array(context, value)
         is Array<*> -> ktArrayToJsArray(context, value, visited ?: mutableSetOf())
@@ -70,6 +74,17 @@ internal fun <T : Any?> T.toJsValue(
     }
 }
 
+/**
+ * Makes a JS string of [text]. The engine is given the length of the text: a C string would end at
+ * the first zero character of the text.
+ */
+@OptIn(ExperimentalForeignApi::class)
+internal fun newJsString(context: CPointer<JSContext>, text: String): CValue<QJSValue> {
+    val utf8 = encodeForEngine(text)
+    if (utf8.isEmpty()) return qjs_new_string(context, "".cstr)
+    return utf8.usePinned { qjs_new_string_len(context, it.addressOf(0), utf8.size.convert()) }
+}
+
 @OptIn(ExperimentalForeignApi::class, ExperimentalNativeApi::class)
 internal fun ktErrorToJsError(context: CPointer<JSContext>, error: Throwable): CValue<QJSValue> {
     val jsError = qjs_new_error(context)
@@ -79,13 +94,13 @@ internal fun ktErrorToJsError(context: CPointer<JSContext>, error: Throwable): C
 
     val ktMessage = error.message
     if (ktMessage != null) {
-        val message = qjs_new_string(context, ktMessage.cstr)
+        val message = newJsString(context, ktMessage)
         qjs_set_property_str(context, jsError, "message", message)
     }
 
     val ktStack = error.getStackTrace()
     if (ktStack.isNotEmpty()) {
-        val stack = qjs_new_string(context, ktStack.joinToString("\n").cstr)
+        val stack = newJsString(context, ktStack.joinToString("\n"))
         if (qjs_is_exception(stack) == 1) {
             qjs_free_value(context, qjs_get_exception(context))
         } else if (qjs_define_property_value_str(context, jsError, "stack", stack, JS_PROP_C_W_E) < 0) {

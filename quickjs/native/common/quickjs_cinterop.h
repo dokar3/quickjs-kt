@@ -335,6 +335,10 @@ static inline QJSValue qjs_new_string(JSContext *ctx, const char *str) {
     return qjs_wrap(JS_NewString(ctx, str));
 }
 
+static inline QJSValue qjs_new_string_len(JSContext *ctx, const char *str, size_t len) {
+    return qjs_wrap(JS_NewStringLen(ctx, str, len));
+}
+
 static inline QJSValue qjs_promise_result(JSContext *ctx, QJSValue promise) {
     return qjs_wrap(JS_PromiseResult(ctx, promise.raw));
 }
@@ -399,6 +403,10 @@ static inline int qjs_to_bool(JSContext *ctx, QJSValue val) {
 
 static inline const char *qjs_to_c_string(JSContext *ctx, QJSValue val1) {
     return JS_ToCString(ctx, val1.raw);
+}
+
+static inline const char *qjs_to_c_string_len(JSContext *ctx, size_t *plen, QJSValue val1) {
+    return JS_ToCStringLen2(ctx, plen, val1.raw, 0);
 }
 
 static inline int qjs_to_float64(JSContext *ctx, double *pres, QJSValue val) {
