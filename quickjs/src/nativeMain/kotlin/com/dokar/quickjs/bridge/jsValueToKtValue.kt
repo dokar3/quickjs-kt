@@ -95,11 +95,33 @@ private const val MAX_CONVERSION_DEPTH = 128
 @ThreadLocal
 private val conversionPath = ArrayList<COpaquePointer?>()
 
+/**
+ * Where in [conversionPath] the conversion under way begins. A conversion can begin inside
+ * another one: reading a property may run a getter, and a getter may call a host function, whose
+ * arguments are converted. What the outer conversion has on the path is not a part of the inner
+ * value. The depth is counted over all of them, because the stack is used by all of them.
+ */
+@ThreadLocal
+private var conversionStart = 0
+
+/** Converts a value of its own: an argument, a result, a reason. */
 @OptIn(ExperimentalForeignApi::class)
 internal fun CValue<QJSValue>.toKtValue(context: CPointer<JSContext>): Any? {
+    val outerStart = conversionStart
+    conversionStart = conversionPath.size
+    try {
+        return toKtValueInside(context)
+    } finally {
+        conversionStart = outerStart
+    }
+}
+
+/** Converts a value that is a part of the value whose conversion is under way. */
+@OptIn(ExperimentalForeignApi::class)
+private fun CValue<QJSValue>.toKtValueInside(context: CPointer<JSContext>): Any? {
     val path = conversionPath
     val obj = if (JsValueGetNormTag(this) == JS_TAG_OBJECT) JsValueGetPtr(this) else null
-    if (obj != null && path.any { it == obj }) {
+    if (obj != null && (conversionStart until path.size).any { path[it] == obj }) {
         circularRefError()
     }
     if (path.size >= MAX_CONVERSION_DEPTH) {
@@ -386,7 +408,7 @@ private fun jsArrayToKtList(
             if (this.isTheSameObject(array)) {
                 circularRefError()
             }
-            toKtValue(context)
+            toKtValueInside(context)
         }
     }
 }
@@ -426,7 +448,7 @@ private fun jsSetToKtSet(
                     if (isTheSameObject(set)) {
                         circularRefError()
                     }
-                    result.add(toKtValue(context))
+                    result.add(toKtValueInside(context))
                 }
             } finally {
                 qjs_free_value(context, entry)
@@ -476,7 +498,7 @@ private fun jsMapToKtMap(
                         if (key.isTheSameObject(set) || value.isTheSameObject(set)) {
                             circularRefError()
                         }
-                        result[key.toKtValue(context)] = value.toKtValue(context)
+                        result[key.toKtValueInside(context)] = value.toKtValueInside(context)
                     } finally {
                         freeJsValues(context, value, key)
                     }
@@ -562,7 +584,7 @@ private fun jsObjectToKtJsObject(
                     freeJsValues(context, jsValue)
                     "[Function]"
                 } else {
-                    jsValue.use(context) { toKtValue(context) }
+                    jsValue.use(context) { toKtValueInside(context) }
                 }
                 result[key] = value
             }

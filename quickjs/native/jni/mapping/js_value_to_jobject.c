@@ -41,6 +41,17 @@ static __thread int conversion_depth = 0;
 static __thread void *conversion_path[MAX_CONVERSION_DEPTH];
 
 /**
+ * Where in the path the conversion under way begins. A conversion can begin inside another one:
+ * reading a property may run a getter, and a getter may call a host function, whose arguments are
+ * converted. What the outer conversion has on the path is not a part of the inner value. The depth
+ * is counted over all of them, because the stack is used by all of them.
+ */
+static __thread int conversion_start = 0;
+
+/** Converts a value that is a part of the value whose conversion is under way. */
+static jobject convert_inside(JNIEnv *env, JSContext *context, JSValue value);
+
+/**
  * Set when the conversion under way on this thread was refused for its size or its depth. Such a
  * refusal ends the whole conversion. An object leaves out a property that cannot be converted, and
  * must not take a refusal for one: the caller would get a part of the value and no error.
@@ -266,7 +277,7 @@ jobjectArray to_java_list(JNIEnv *env, JSContext *context, JSValue value) {
     // Convert items
     for (i = 0; i < len; i++) {
         JSValue val = JS_GetPropertyUint32(context, value, i);
-        jobject item = js_value_to_jobject(env, context, val);
+        jobject item = convert_inside(env, context, val);
         JS_FreeValue(context, val);
         if ((*env)->ExceptionCheck(env)) {
             // The element cannot be converted. Its error is pending and ends the conversion
@@ -319,7 +330,7 @@ jobject to_java_set(JNIEnv *env, JSContext *context, JSValue set) {
 
         JSValue key = JS_GetPropertyStr(context, entry, "value");
 
-        jobject java_key = js_value_to_jobject(env, context, key);
+        jobject java_key = convert_inside(env, context, key);
         if ((*env)->ExceptionCheck(env)) {
             // The element cannot be converted. Its error is pending and ends the conversion
             if (java_key != NULL) {
@@ -384,10 +395,10 @@ jobject to_java_map(JNIEnv *env, JSContext *context, JSValue map) {
         JSValue key = JS_GetPropertyUint32(context, entry_value, 0);
         JSValue val = JS_GetPropertyUint32(context, entry_value, 1);
 
-        jobject java_key = js_value_to_jobject(env, context, key);
+        jobject java_key = convert_inside(env, context, key);
         jobject java_val = (*env)->ExceptionCheck(env)
                            ? NULL
-                           : js_value_to_jobject(env, context, val);
+                           : convert_inside(env, context, val);
         if ((*env)->ExceptionCheck(env)) {
             // The entry cannot be converted. Its error is pending and ends the conversion
             if (java_key != NULL) {
@@ -473,7 +484,7 @@ jobject object_to_java_js_object(JNIEnv *env, JSContext *context, JSValue value)
             goto free_values;
         }
 
-        jobject java_key = js_value_to_jobject(env, context, key);
+        jobject java_key = convert_inside(env, context, key);
         if (conversion_refused && (*env)->ExceptionCheck(env)) {
             refused = 1;
             goto free_values;
@@ -501,7 +512,7 @@ jobject object_to_java_js_object(JNIEnv *env, JSContext *context, JSValue value)
             const char *function_label = "[Function]";
             java_val = to_java_string(env, function_label, strlen(function_label));
         } else {
-            java_val = js_value_to_jobject(env, context, val);
+            java_val = convert_inside(env, context, val);
             if (conversion_refused && (*env)->ExceptionCheck(env)) {
                 (*env)->DeleteLocalRef(env, java_key);
                 refused = 1;
@@ -724,13 +735,22 @@ static jobject convert_js_value(JNIEnv *env, JSContext *context, JSValue value) 
 }
 
 jobject js_value_to_jobject(JNIEnv *env, JSContext *context, JSValue value) {
-    if (conversion_depth == 0) {
-        // A new conversion: what was refused before is over
-        conversion_refused = 0;
-    }
+    // A conversion of its own, which may have begun inside another one. What was refused before
+    // is over, and what the outer one was refused stays so
+    int outer_start = conversion_start;
+    int outer_refused = conversion_refused;
+    conversion_start = conversion_depth;
+    conversion_refused = 0;
+    jobject result = convert_inside(env, context, value);
+    conversion_start = outer_start;
+    conversion_refused = outer_refused;
+    return result;
+}
+
+static jobject convert_inside(JNIEnv *env, JSContext *context, JSValue value) {
     void *object = JS_VALUE_GET_TAG(value) == JS_TAG_OBJECT ? JS_VALUE_GET_PTR(value) : NULL;
     if (object != NULL) {
-        for (int i = 0; i < conversion_depth; i++) {
+        for (int i = conversion_start; i < conversion_depth; i++) {
             if (conversion_path[i] == object) {
                 conversion_refused = 1;
                 jni_throw_qjs_exception(env, "Unable to map objects with circular reference.");
