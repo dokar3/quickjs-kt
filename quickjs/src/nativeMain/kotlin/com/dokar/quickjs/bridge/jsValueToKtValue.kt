@@ -264,6 +264,9 @@ internal fun jsErrorToKtError(context: CPointer<JSContext>, error: CValue<QJSVal
     return newKtError(name, message, stack)
 }
 
+/** The most lines of an error's stack that are joined. A stack trace has fewer. */
+private const val MAX_JOINED_STACK_LINES = 4096
+
 @OptIn(ExperimentalForeignApi::class)
 private fun joinStackFrames(context: CPointer<JSContext>, stack: CValue<QJSValue>): String? {
     val frameCount = qjs_get_property_str(context, stack, "length").use(context) {
@@ -277,8 +280,17 @@ private fun joinStackFrames(context: CPointer<JSContext>, stack: CValue<QJSValue
             null
         }
     } ?: return null
-    val frames = (0 until frameCount).mapNotNull { index ->
-        qjs_get_property_uint32(context, stack, index.toUInt()).use(context) { toKtString(context) }
+    // Only the first lines are joined: the length of an array is whatever a script says it is
+    val frames = (0 until minOf(frameCount, MAX_JOINED_STACK_LINES)).mapNotNull { index ->
+        qjs_get_property_uint32(context, stack, index.toUInt()).use(context) {
+            val frame = toKtString(context)
+            if (frame == null) {
+                // An element that has no text, a Symbol for one. The engine has raised an error
+                // of its own for it, which must not take the place of the error that is read here
+                qjs_free_value(context, qjs_get_exception(context))
+            }
+            frame
+        }
     }
     return frames.joinToString("\n").takeIf { it.isNotEmpty() }
 }
