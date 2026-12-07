@@ -511,7 +511,20 @@ actual class QuickJs private constructor(
                 throw e
             } finally {
                 interruptOnCancel.complete()
-                resetInterruptState(0L)
+                // The flags are reset with the engine in hand, and the stack limit is restored
+                // first when an interrupt has fired. An interrupt sets the limit to 1 byte.
+                // Reset without the engine, the flags could be cleared just after a script
+                // that a host function of this evaluation was still running had been
+                // interrupted. Nothing then said that the limit was to be restored, and every
+                // later evaluation failed with "stack overflow".
+                withContext(NonCancellable) {
+                    jsMutex.withLock {
+                        if (!isClosed && wasInterrupted()) {
+                            clearPendingJobs(runtime, globals, maxStackSize)
+                        }
+                        resetInterruptState(0L)
+                    }
+                }
             }
         }
     }
