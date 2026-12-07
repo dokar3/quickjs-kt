@@ -161,6 +161,28 @@ class ValueLimitsTest {
     }
 
     @Test
+    fun objectsArriveWhenTheScriptHasReplacedAKindOfObjectWithNothing() = runTest {
+        // An object is asked whether it is an instance of each of these, to be converted in the
+        // way of that kind. A script can assign anything to the names. Asked about null the
+        // engine fails, which was taken for not being able to tell, and the object was refused
+        for (kind in listOf("Uint8Array", "Int8Array", "Set", "Map")) {
+            quickJs {
+                assertEquals(
+                    "{a=1}",
+                    (evaluate<Any?>("globalThis.$kind = null; ({ a: 1 })") as Map<*, *>).toMap().toString(),
+                    "with $kind = null",
+                )
+                assertEquals(
+                    "[{a=1}]",
+                    (evaluate<Any?>("globalThis.$kind = 7; [{ a: 1 }]") as List<*>)
+                        .map { (it as Map<*, *>).toMap() }.toString(),
+                    "with $kind = 7",
+                )
+            }
+        }
+    }
+
+    @Test
     fun deepSetIsRefusedWhenTheStackIsNearlyUsedUp() = runTest {
         quickJs {
             maxStackSize = STACK_LIMIT

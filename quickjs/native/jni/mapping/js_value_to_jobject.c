@@ -239,7 +239,10 @@ static int is_instance(JSContext *context, JSValue global_this, JSValue value,
         return 0;
     }
     JSValue constructor = JS_GetPropertyStr(context, global_this, constructor_name);
-    if (JS_IsUndefined(constructor)) {
+    // A script can assign anything to these names. A value is an instance of nothing that is not
+    // an object, and the engine fails when it is asked
+    if (!JS_IsObject(constructor)) {
+        JS_FreeValue(context, constructor);
         return 0;
     }
     int result = JS_IsInstanceOf(context, value, constructor);

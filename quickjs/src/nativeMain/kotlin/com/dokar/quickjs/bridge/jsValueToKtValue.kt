@@ -231,7 +231,12 @@ private fun CValue<QJSValue>.constructorAmong(
 ): String? {
     for (name in names) {
         val constructor = qjs_get_property_str(context, globalThis, name)
-        if (qjs_is_undefined(constructor) == 1) continue
+        // A script can assign anything to these names. A value is an instance of nothing that
+        // is not an object, and the engine fails when it is asked
+        if (JsValueGetNormTag(constructor) != JS_TAG_OBJECT) {
+            qjs_free_value(context, constructor)
+            continue
+        }
         val result = qjs_is_instance_of(context, this, constructor)
         qjs_free_value(context, constructor)
         if (result < 0) {
