@@ -120,8 +120,11 @@ internal fun CValue<QJSValue>.toKtValue(context: CPointer<JSContext>): Any? {
 @OptIn(ExperimentalForeignApi::class)
 private fun CValue<QJSValue>.toKtValueInside(context: CPointer<JSContext>): Any? {
     val path = conversionPath
-    val obj = if (JsValueGetNormTag(this) == JS_TAG_OBJECT) JsValueGetPtr(this) else null
-    if (obj != null && (conversionStart until path.size).any { path[it] == obj }) {
+    // Nothing is inside a value that is no object: it is not a level, and a number in 128
+    // arrays is not nested more than 128 levels deep
+    if (JsValueGetNormTag(this) != JS_TAG_OBJECT) return convert(context)
+    val obj = JsValueGetPtr(this)
+    if ((conversionStart until path.size).any { path[it] == obj }) {
         circularRefError()
     }
     if (path.size >= MAX_CONVERSION_DEPTH) {

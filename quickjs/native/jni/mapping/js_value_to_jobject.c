@@ -752,13 +752,16 @@ jobject js_value_to_jobject(JNIEnv *env, JSContext *context, JSValue value) {
 
 static jobject convert_inside(JNIEnv *env, JSContext *context, JSValue value) {
     void *object = JS_VALUE_GET_TAG(value) == JS_TAG_OBJECT ? JS_VALUE_GET_PTR(value) : NULL;
-    if (object != NULL) {
-        for (int i = conversion_start; i < conversion_depth; i++) {
-            if (conversion_path[i] == object) {
-                conversion_refused = 1;
-                jni_throw_qjs_exception(env, "Unable to map objects with circular reference.");
-                return NULL;
-            }
+    if (object == NULL) {
+        // Nothing is inside it: it is not a level, and a number in 128 arrays is not nested
+        // more than 128 levels deep
+        return convert_js_value(env, context, value);
+    }
+    for (int i = conversion_start; i < conversion_depth; i++) {
+        if (conversion_path[i] == object) {
+            conversion_refused = 1;
+            jni_throw_qjs_exception(env, "Unable to map objects with circular reference.");
+            return NULL;
         }
     }
     if (conversion_depth >= MAX_CONVERSION_DEPTH) {
