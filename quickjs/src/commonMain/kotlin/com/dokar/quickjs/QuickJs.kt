@@ -144,6 +144,9 @@ expect class QuickJs {
      * The native context must not be retained or used after [block] returns.
      * The platform-specific [QuickJsNativeContext] exposes the pointer or
      * address representation needed by consumer native code.
+     *
+     * The opaque pointer of the runtime (`JS_SetRuntimeOpaque`) is used by this
+     * library and must not be replaced.
      */
     @ExperimentalQuickJsApi
     fun <T> withNativeContext(block: (QuickJsNativeContext) -> T): T
@@ -195,6 +198,11 @@ expect class QuickJs {
      *
      * In Kotlin, it's a suspend function, so another suspend can be called, including [evaluate]
      * on this QuickJS instance.
+     *
+     * [evaluate] on another instance is an evaluation of its own on that instance and waits,
+     * like any other, for the evaluation that is under way there. That evaluation must not wait
+     * for this function by other means than its own [evaluate] calls, a channel or a deferred
+     * for example: the two would wait for each other until one of them is cancelled.
      *
      * @param name The name in JavaScript code.
      * @param binding The kotlin binding.
