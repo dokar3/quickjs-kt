@@ -42,21 +42,29 @@ class CloseFromAnotherThreadTest {
             var stuck: String? = null
             for (round in 0 until ROUNDS) {
                 val quickJs = withContext(evaluatingThread) { QuickJs.create(evaluatingThread) }
-                quickJs.asyncFunction("host") { 7 }
-
+                // close() is not started before an evaluation is under way and has got as far as
+                // its async function: a round in which the runtime is closed before anything
+                // runs on it shows nothing
                 val begun = CompletableDeferred<Unit>()
+                quickJs.asyncFunction("host") {
+                    begun.complete(Unit)
+                    7
+                }
+
                 val closing = CoroutineScope(closingThread).launch {
                     begun.await()
                     // The moment of close() walks through the evaluations, a little later each round
                     keepThreadFor(CLOSE_DELAY_STEP * round)
                     quickJs.close()
                 }
+                var failure: Throwable? = null
                 val evaluating = CoroutineScope(evaluatingThread).launch {
-                    begun.complete(Unit)
                     try {
                         while (true) quickJs.evaluate<Any?>("await host()")
-                    } catch (_: Throwable) {
-                        // The runtime was closed. Every way an evaluation ends then is right
+                    } catch (e: Throwable) {
+                        // The runtime was closed: every way an evaluation ends then is right. An
+                        // evaluation that fails before that is not what this round is about
+                        if (!quickJs.isClosed) failure = e
                     }
                 }
 
@@ -68,6 +76,11 @@ class CloseFromAnotherThreadTest {
                     stuck = "In round $round of $ROUNDS: close() returned: ${closing.isCompleted}, " +
                             "the evaluations ended: ${evaluating.isCompleted}"
                     break
+                }
+                failure?.let {
+                    // close() is still waiting for an evaluation to begin, and is left to
+                    closing.cancel()
+                    throw AssertionError("In round $round an evaluation failed before close(): $it", it)
                 }
             }
             // Threads that are stuck are left alone: closing them would wait for them

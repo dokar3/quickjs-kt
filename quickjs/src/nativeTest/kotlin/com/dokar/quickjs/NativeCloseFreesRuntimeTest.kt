@@ -9,6 +9,7 @@ import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.staticCFunction
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.newSingleThreadContext
@@ -74,7 +75,9 @@ class NativeCloseFreesRuntimeTest {
                     // evaluation has ended and before it has cleaned up.
                     val holding = launch(holder) {
                         try {
-                            while (true) quickJs.withNativeContext { }
+                            // Not for ever: when an evaluation fails, the runtime is not closed,
+                            // and this loop has to end for the failure to be reported
+                            while (isActive) quickJs.withNativeContext { }
                         } catch (e: Throwable) {
                             // Closed
                             if (!quickJs.isClosed) throw e

@@ -8,6 +8,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlin.test.Test
@@ -31,13 +32,20 @@ class EvaluationCleanupJvmTest {
             }
             // The evaluation is cancelled while it waits for the lock to register its result. This
             // thread is kept by that wait, and the one that holds the lock cannot do it either:
-            // cancelling takes the lock, to cancel the async functions of the evaluation
-            val holder = quickJs.holdJobsMutex(
-                whileHeld = { thread(isDaemon = true) { cancelledEvaluation.cancel() } },
+            // cancelling takes the lock, to cancel the async functions of the evaluation. So a
+            // third thread cancels, and the lock is kept until it has
+            val holder = quickJs.holdJobsMutexUntilWaitedFor(
+                waiting = Thread.currentThread(),
+                whileWaitedFor = {
+                    thread(isDaemon = true) { cancelledEvaluation.cancel() }
+                    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS)
+                    while (!cancelledEvaluation.isCancelled && System.nanoTime() < deadline) Thread.yield()
+                },
             )
             cancelledEvaluation.start()
             runCurrent()
-            assertTrue(holder.released.get(), "The evaluation did not wait for the lock")
+            assertTrue(holder.waitedFor.get(), "The evaluation did not wait for the lock")
+            assertTrue(cancelledEvaluation.isCancelled, "The evaluation was not cancelled while it waited")
 
             cancelledEvaluation.join()
             assertTrue(cancelledEvaluation.isCancelled)
@@ -65,11 +73,12 @@ class EvaluationCleanupJvmTest {
             runCurrent()
             assertEquals(1, quickJs.activeEvaluateResults().size)
 
-            val holder = quickJs.holdJobsMutex()
+            // Cancelling takes the lock for a moment, and so does the clean-up of the
+            // evaluation, which runs here. The lock is kept until this thread waits for it
+            val holder = quickJs.holdJobsMutexUntilWaitedFor(waiting = Thread.currentThread())
             evaluation.cancel()
-            // The clean-up of the evaluation runs here, and waits for the lock
             runCurrent()
-            assertTrue(holder.released.get(), "The clean-up did not wait for the lock")
+            assertTrue(holder.waitedFor.get(), "Neither the cancellation nor the clean-up waited for the lock")
 
             evaluation.join()
             assertEquals(0, quickJs.activeEvaluateResults().size)
@@ -78,30 +87,51 @@ class EvaluationCleanupJvmTest {
         }
     }
 
-    private class Holder(val released: AtomicBoolean)
+    /** [waitedFor] says whether the thread that was to wait for the lock was seen to. */
+    private class Holder(val waitedFor: AtomicBoolean)
 
     /**
-     * Takes the lock on the jobs on another thread and keeps it for a while, long enough for the
-     * caller to run into it. Returns once the lock is held. [whileHeld] runs half way through.
+     * Takes the lock on the jobs on another thread and keeps it until the thread [waiting] waits
+     * for it, then runs [whileWaitedFor] and lets go. Returns once the lock is held.
+     *
+     * A thread that waits for this lock does not suspend or block: it tries the lock and gives
+     * its time slice up, again and again, and that is where its stack shows it.
+     *
+     * Nothing here waits without an end: a lock that the runtime did not give back, or a thread
+     * that never comes to wait, fails the test.
      */
-    private fun QuickJs.holdJobsMutex(whileHeld: () -> Unit = {}): Holder {
+    private fun QuickJs.holdJobsMutexUntilWaitedFor(
+        waiting: Thread,
+        whileWaitedFor: () -> Unit = {},
+    ): Holder {
         val mutex = jobsMutex()
         val locked = CountDownLatch(1)
-        val released = AtomicBoolean(false)
+        val waitedFor = AtomicBoolean(false)
         thread(name = "jobs-mutex-holder", isDaemon = true) {
-            while (!mutex.tryLock()) Thread.yield()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS)
+            while (!mutex.tryLock()) {
+                if (System.nanoTime() > deadline) return@thread
+                Thread.yield()
+            }
             try {
                 locked.countDown()
-                Thread.sleep(HOLD_MILLIS / 2)
-                whileHeld()
-                Thread.sleep(HOLD_MILLIS / 2)
+                while (System.nanoTime() < deadline) {
+                    if (waiting.stackTrace.any { it.methodName == "yieldThread" }) {
+                        waitedFor.set(true)
+                        whileWaitedFor()
+                        break
+                    }
+                    Thread.yield()
+                }
             } finally {
-                released.set(true)
                 mutex.unlock()
             }
         }
-        locked.await()
-        return Holder(released)
+        assertTrue(
+            locked.await(WAIT_SECONDS, TimeUnit.SECONDS),
+            "The lock on the jobs was not free: the runtime has kept it",
+        )
+        return Holder(waitedFor)
     }
 
     private fun QuickJs.jobsMutex(): Mutex {
@@ -120,6 +150,7 @@ class EvaluationCleanupJvmTest {
     }
 
     private companion object {
-        const val HOLD_MILLIS = 400L
+        /** For one wait, so that what is stuck fails the test instead of hanging the build. */
+        const val WAIT_SECONDS = 30L
     }
 }

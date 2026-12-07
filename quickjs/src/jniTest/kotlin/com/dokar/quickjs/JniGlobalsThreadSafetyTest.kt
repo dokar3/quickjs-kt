@@ -5,9 +5,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -95,6 +97,52 @@ class JniGlobalsThreadSafetyTest {
         assertTrue(lifecycles.get() > 0, "No instance was created, used and closed.")
     }
 
+    /**
+     * The cache is cleared when the last instance is closed. Here that moment is made to meet the
+     * creation of the next instance: there is one instance, and one thread closes it while the
+     * other creates one, both let go at the same time. The new instance must work.
+     */
+    @Test
+    fun instanceCreatedWhileTheLastOneIsClosedWorks() {
+        val failures = ConcurrentLinkedQueue<Throwable>()
+        var last = QuickJs.create(Dispatchers.Default)
+        try {
+            repeat(TEARDOWN_ROUNDS) { round ->
+                val go = CyclicBarrier(2)
+                val closing = last
+                val created = AtomicReference<QuickJs?>()
+                val closer = thread(name = "close-last-$round", isDaemon = true) {
+                    try {
+                        go.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                        closing.close()
+                    } catch (failure: Throwable) {
+                        failures += failure
+                    }
+                }
+                val creator = thread(name = "create-next-$round", isDaemon = true) {
+                    try {
+                        go.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                        val next = QuickJs.create(Dispatchers.Default)
+                        created.set(next)
+                        val calls = HostCalls()
+                        next.defineHostFunctions(calls)
+                        runBlocking { next.evaluateHostCalls(calls, iterations = 5) }
+                    } catch (failure: Throwable) {
+                        failures += failure
+                    }
+                }
+                for (worker in listOf(closer, creator)) {
+                    worker.join(TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS))
+                    if (worker.isAlive) fail("Thread '${worker.name}' did not finish.")
+                }
+                failures.poll()?.let { throw AssertionError("Round $round failed: $it", it) }
+                last = created.get() ?: fail("No instance was created in round $round.")
+            }
+        } finally {
+            if (failures.isEmpty()) last.close()
+        }
+    }
+
     /** What the host functions of one instance saw. Only touched by the thread evaluating. */
     private class HostCalls {
         var unitCalls = 0
@@ -166,7 +214,9 @@ class JniGlobalsThreadSafetyTest {
         val keepRunning: Boolean get() = !stopped.get()
 
         fun start(name: String, block: () -> Unit) {
-            threads += thread(name = name) {
+            // Daemon threads: one that is stuck in the runtime fails the test, and must not keep
+            // the JVM from ending after it
+            threads += thread(name = name, isDaemon = true) {
                 try {
                     block()
                 } catch (failure: Throwable) {
@@ -197,6 +247,7 @@ class JniGlobalsThreadSafetyTest {
 
     private companion object {
         const val RUN_MILLIS = 3_000L
+        const val TEARDOWN_ROUNDS = 300
         const val TIMEOUT_SECONDS = 60L
     }
 }
