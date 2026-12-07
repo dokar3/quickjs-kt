@@ -9,6 +9,44 @@
 #include "jni_types_util.h"
 #include "jni_string_util.h"
 
+/**
+ * The most elements of an array that are converted. An array can claim any length up to 4 billion
+ * without holding anything (new Array(4294967295)); converting one would take hours and more memory
+ * than there is.
+ */
+#define MAX_CONVERTED_ARRAY_LENGTH 16777216u
+
+/**
+ * How deep values may be nested in each other when they are converted. Every level takes stack
+ * of the thread, about 2 KB of it here.
+ */
+#define MAX_CONVERSION_DEPTH 128
+
+/**
+ * Of the engine: whether the stack it may use is used up. It is the question the engine's regular
+ * expressions ask, and the only form of it that the engine lets others ask. It is asked before an
+ * array is converted, because nothing else would ask: a Set, a Map and an object are converted
+ * with calls into the engine, which refuses them once its stack is used up, and an array is
+ * converted without. No script can change the answer, as it could that of a call.
+ */
+int lre_check_stack_overflow(void *opaque, size_t alloca_size);
+
+/** How many conversions are under way on this thread, one inside the other. */
+static __thread int conversion_depth = 0;
+
+/**
+ * The objects whose conversion is under way on this thread, the outermost first, and NULL where
+ * the value is not an object. A value that is found in here contains itself.
+ */
+static __thread void *conversion_path[MAX_CONVERSION_DEPTH];
+
+/**
+ * Set when the conversion under way on this thread was refused for its size or its depth. Such a
+ * refusal ends the whole conversion. An object leaves out a property that cannot be converted, and
+ * must not take a refusal for one: the caller would get a part of the value and no error.
+ */
+static __thread int conversion_refused = 0;
+
 /** Creates a Java string with the shared UTF-8/WTF-8 decoding rules. */
 static jobject to_java_string(JNIEnv *env, const char *str, size_t length) {
     return str != NULL ? jni_string_from_utf8(env, str, length) : NULL;
@@ -169,21 +207,75 @@ jthrowable js_error_to_java_error(JNIEnv *env, JSContext *context, JSValue error
     return java_error;
 }
 
+/**
+ * Ends the conversion under way with the error that is pending in the engine, or with the message
+ * given when there is none.
+ */
+static void fail_with_engine_error(JNIEnv *env, JSContext *context, const char *fallback) {
+    conversion_refused = 1;
+    if (!check_js_context_exception(env, context) && !(*env)->ExceptionCheck(env)) {
+        jni_throw_qjs_exception(env, "%s", fallback);
+    }
+}
+
+/**
+ * Whether the value is an instance of the global constructor of that name. When the engine cannot
+ * tell, which it cannot once its stack is used up, this sets *failed and says no.
+ */
+static int is_instance(JSContext *context, JSValue global_this, JSValue value,
+                       const char *constructor_name, int *failed) {
+    if (*failed) {
+        return 0;
+    }
+    JSValue constructor = JS_GetPropertyStr(context, global_this, constructor_name);
+    if (JS_IsUndefined(constructor)) {
+        return 0;
+    }
+    int result = JS_IsInstanceOf(context, value, constructor);
+    JS_FreeValue(context, constructor);
+    if (result < 0) {
+        *failed = 1;
+    }
+    return result == 1;
+}
+
 jobjectArray to_java_list(JNIEnv *env, JSContext *context, JSValue value) {
     uint32_t len, i;
     JSValue js_arr_len = JS_GetPropertyStr(context, value, "length");
     JS_ToUint32(context, &len, js_arr_len);
     JS_FreeValue(context, js_arr_len);
+    if (len > MAX_CONVERTED_ARRAY_LENGTH) {
+        conversion_refused = 1;
+        jni_throw_qjs_exception(env, "An array of %u elements is too large to be converted.", len);
+        return NULL;
+    }
+    if (lre_check_stack_overflow(context, 0)) {
+        // The error the engine itself raises when it has no stack left
+        JS_ThrowInternalError(context, "stack overflow");
+        fail_with_engine_error(env, context, "Cannot convert an array nested this deep.");
+        return NULL;
+    }
     // Create a new java list
     jclass array_list_cls = cls_array_list(env);
     jmethodID array_list_constructor = method_array_list_init_with_capacity(env);
-    jobject list = (*env)->NewObject(env, array_list_cls, array_list_constructor, len);
+    jobject list = (*env)->NewObject(env, array_list_cls, array_list_constructor, (jint) len);
+    if (list == NULL) {
+        return NULL;
+    }
     jmethodID list_add_method = method_list_add(env);
     // Convert items
     for (i = 0; i < len; i++) {
         JSValue val = JS_GetPropertyUint32(context, value, i);
         jobject item = js_value_to_jobject(env, context, val);
         JS_FreeValue(context, val);
+        if ((*env)->ExceptionCheck(env)) {
+            // The element cannot be converted. Its error is pending and ends the conversion
+            if (item != NULL) {
+                (*env)->DeleteLocalRef(env, item);
+            }
+            (*env)->DeleteLocalRef(env, list);
+            return NULL;
+        }
         (*env)->CallBooleanMethod(env, list, list_add_method, item);
         (*env)->DeleteLocalRef(env, item);
     }
@@ -199,9 +291,23 @@ jobject to_java_set(JNIEnv *env, JSContext *context, JSValue set) {
 
     JSValue keys_func = JS_GetPropertyStr(context, set, "keys");
     JSValue iterator = JS_Call(context, keys_func, set, 0, 0);
+    if (JS_IsException(iterator)) {
+        fail_with_engine_error(env, context, "Cannot read the elements of the Set.");
+        JS_FreeValue(context, keys_func);
+        (*env)->DeleteLocalRef(env, java_set);
+        return NULL;
+    }
     JSValue next_func = JS_GetPropertyStr(context, iterator, "next");
     for (;;) {
         JSValue entry = JS_Call(context, next_func, iterator, 0, 0);
+        if (JS_IsException(entry)) {
+            // The engine could not go on, which it says when its stack is used up. A value that
+            // is nested deep enough gets there before it gets to the limit of this file
+            fail_with_engine_error(env, context, "Cannot read the next element of the Set.");
+            (*env)->DeleteLocalRef(env, java_set);
+            java_set = NULL;
+            break;
+        }
 
         JSValue done = JS_GetPropertyStr(context, entry, "done");
         int is_done = JS_ToBool(context, done);
@@ -214,6 +320,17 @@ jobject to_java_set(JNIEnv *env, JSContext *context, JSValue set) {
         JSValue key = JS_GetPropertyStr(context, entry, "value");
 
         jobject java_key = js_value_to_jobject(env, context, key);
+        if ((*env)->ExceptionCheck(env)) {
+            // The element cannot be converted. Its error is pending and ends the conversion
+            if (java_key != NULL) {
+                (*env)->DeleteLocalRef(env, java_key);
+            }
+            JS_FreeValue(context, key);
+            JS_FreeValue(context, entry);
+            (*env)->DeleteLocalRef(env, java_set);
+            java_set = NULL;
+            break;
+        }
         // Set.add()
         (*env)->CallBooleanMethod(env, java_set, add_method, java_key);
         (*env)->DeleteLocalRef(env, java_key);
@@ -238,9 +355,22 @@ jobject to_java_map(JNIEnv *env, JSContext *context, JSValue map) {
 
     JSValue entries_func = JS_GetPropertyStr(context, map, "entries");
     JSValue iterator = JS_Call(context, entries_func, map, 0, 0);
+    if (JS_IsException(iterator)) {
+        fail_with_engine_error(env, context, "Cannot read the entries of the Map.");
+        JS_FreeValue(context, entries_func);
+        (*env)->DeleteLocalRef(env, java_map);
+        return NULL;
+    }
     JSValue next_func = JS_GetPropertyStr(context, iterator, "next");
     for (;;) {
         JSValue entry = JS_Call(context, next_func, iterator, 0, 0);
+        if (JS_IsException(entry)) {
+            // See to_java_set()
+            fail_with_engine_error(env, context, "Cannot read the next entry of the Map.");
+            (*env)->DeleteLocalRef(env, java_map);
+            java_map = NULL;
+            break;
+        }
         JSValue done = JS_GetPropertyStr(context, entry, "done");
         int is_done = JS_ToBool(context, done);
         JS_FreeValue(context, done);
@@ -255,7 +385,25 @@ jobject to_java_map(JNIEnv *env, JSContext *context, JSValue map) {
         JSValue val = JS_GetPropertyUint32(context, entry_value, 1);
 
         jobject java_key = js_value_to_jobject(env, context, key);
-        jobject java_val = js_value_to_jobject(env, context, val);
+        jobject java_val = (*env)->ExceptionCheck(env)
+                           ? NULL
+                           : js_value_to_jobject(env, context, val);
+        if ((*env)->ExceptionCheck(env)) {
+            // The entry cannot be converted. Its error is pending and ends the conversion
+            if (java_key != NULL) {
+                (*env)->DeleteLocalRef(env, java_key);
+            }
+            if (java_val != NULL) {
+                (*env)->DeleteLocalRef(env, java_val);
+            }
+            JS_FreeValue(context, key);
+            JS_FreeValue(context, val);
+            JS_FreeValue(context, entry_value);
+            JS_FreeValue(context, entry);
+            (*env)->DeleteLocalRef(env, java_map);
+            java_map = NULL;
+            break;
+        }
         // Map.put(k, v)
         jobject prev = (*env)->CallObjectMethod(env, java_map, put_method, java_key, java_val);
         if (prev != NULL) {
@@ -307,6 +455,8 @@ jobject object_to_java_js_object(JNIEnv *env, JSContext *context, JSValue value)
 
     int value_tag = JS_VALUE_GET_TAG(value);
     void *value_ptr = JS_VALUE_GET_PTR(value);
+    // Set when a property was refused for its size or depth, which ends the conversion
+    int refused = 0;
 
     for (uint32_t i = 0; i < prop_len; i++) {
         JSAtom prop_atom = props[i].atom;
@@ -324,6 +474,10 @@ jobject object_to_java_js_object(JNIEnv *env, JSContext *context, JSValue value)
         }
 
         jobject java_key = js_value_to_jobject(env, context, key);
+        if (conversion_refused && (*env)->ExceptionCheck(env)) {
+            refused = 1;
+            goto free_values;
+        }
         jthrowable key_exception = try_catch_java_exceptions(env);
         if (key_exception != NULL) {
             (*env)->DeleteLocalRef(env, key_exception);
@@ -348,6 +502,11 @@ jobject object_to_java_js_object(JNIEnv *env, JSContext *context, JSValue value)
             java_val = to_java_string(env, function_label, strlen(function_label));
         } else {
             java_val = js_value_to_jobject(env, context, val);
+            if (conversion_refused && (*env)->ExceptionCheck(env)) {
+                (*env)->DeleteLocalRef(env, java_key);
+                refused = 1;
+                goto free_values;
+            }
             jthrowable val_exception = try_catch_java_exceptions(env);
             if (val_exception != NULL) {
                 (*env)->DeleteLocalRef(env, val_exception);
@@ -387,6 +546,15 @@ jobject object_to_java_js_object(JNIEnv *env, JSContext *context, JSValue value)
         JS_FreeValue(context, key);
         JS_FreeValue(context, val);
         JS_FreeAtom(context, prop_atom);
+        if (refused) {
+            // The error of the refusal is pending and goes to the caller
+            for (uint32_t remaining = i + 1; remaining < prop_len; remaining++) {
+                JS_FreeAtom(context, props[remaining].atom);
+            }
+            js_free(context, props);
+            (*env)->DeleteLocalRef(env, java_map);
+            return NULL;
+        }
     }
 
     js_free(context, props);
@@ -447,7 +615,7 @@ jobject try_handle_promise_result(JNIEnv *env, JSContext *context, JSValue promi
     }
 }
 
-jobject js_value_to_jobject(JNIEnv *env, JSContext *context, JSValue value) {
+static jobject convert_js_value(JNIEnv *env, JSContext *context, JSValue value) {
     int tag = JS_VALUE_GET_NORM_TAG(value);
 
     if (tag == JS_TAG_NULL || tag == JS_TAG_UNDEFINED || tag == JS_TAG_UNINITIALIZED) {
@@ -525,16 +693,21 @@ jobject js_value_to_jobject(JNIEnv *env, JSContext *context, JSValue value) {
         JSValue global_this = JS_GetGlobalObject(context);
         jobject result;
 
-        if (js_is_promise_2(context, global_this, value)) {
+        int failed = 0;
+        if (is_instance(context, global_this, value, "Promise", &failed)) {
             result = try_handle_promise_result(env, context, value);
-        } else if (js_is_set(context, global_this, value)) {
+        } else if (is_instance(context, global_this, value, "Set", &failed)) {
             result = to_java_set(env, context, value);
-        } else if (js_is_map(context, global_this, value)) {
+        } else if (is_instance(context, global_this, value, "Map", &failed)) {
             result = to_java_map(env, context, value);
-        } else if (js_is_uint8array(context, global_this, value)) {
+        } else if (is_instance(context, global_this, value, "Uint8Array", &failed)) {
             result = js_int8array_to_kt_ubyte_array(env, context, value);
-        } else if (js_is_int8array(context, global_this, value)) {
+        } else if (is_instance(context, global_this, value, "Int8Array", &failed)) {
             result = js_int8array_to_java_byte_array(env, context, value);
+        } else if (failed) {
+            // Taken for a plain object, a Set or a Map would arrive as an empty object
+            fail_with_engine_error(env, context, "Cannot tell what kind of object the value is.");
+            result = NULL;
         } else {
             result = object_to_java_js_object(env, context, value);
         }
@@ -548,4 +721,32 @@ jobject js_value_to_jobject(JNIEnv *env, JSContext *context, JSValue value) {
     jni_throw_qjs_exception(env, "Unsupported js value type: %s, tag: %d", string, tag);
     JS_FreeCString(context, string);
     return NULL;
+}
+
+jobject js_value_to_jobject(JNIEnv *env, JSContext *context, JSValue value) {
+    if (conversion_depth == 0) {
+        // A new conversion: what was refused before is over
+        conversion_refused = 0;
+    }
+    void *object = JS_VALUE_GET_TAG(value) == JS_TAG_OBJECT ? JS_VALUE_GET_PTR(value) : NULL;
+    if (object != NULL) {
+        for (int i = 0; i < conversion_depth; i++) {
+            if (conversion_path[i] == object) {
+                conversion_refused = 1;
+                jni_throw_qjs_exception(env, "Unable to map objects with circular reference.");
+                return NULL;
+            }
+        }
+    }
+    if (conversion_depth >= MAX_CONVERSION_DEPTH) {
+        conversion_refused = 1;
+        jni_throw_qjs_exception(env, "The value is nested more than %d levels deep.",
+                                MAX_CONVERSION_DEPTH);
+        return NULL;
+    }
+    conversion_path[conversion_depth] = object;
+    conversion_depth++;
+    jobject result = convert_js_value(env, context, value);
+    conversion_depth--;
+    return result;
 }

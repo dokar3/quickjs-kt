@@ -5,11 +5,8 @@ import com.dokar.quickjs.binding.JsObject
 import com.dokar.quickjs.binding.toJsObject
 import com.dokar.quickjs.qjsError
 import com.dokar.quickjs.util.freeJsValues
-import com.dokar.quickjs.util.isInt8Array
-import com.dokar.quickjs.util.isMap
-import com.dokar.quickjs.util.isPromise
-import com.dokar.quickjs.util.isSet
-import com.dokar.quickjs.util.isUint8Array
+import kotlin.native.concurrent.ThreadLocal
+import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.CValue
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -53,6 +50,7 @@ import quickjs.QJSValue
 import quickjs.js_free
 import quickjs.qjs_atom_to_value
 import quickjs.qjs_call
+import quickjs.qjs_check_stack
 import quickjs.qjs_free_value
 import quickjs.qjs_get_array_buffer
 import quickjs.qjs_get_exception
@@ -66,6 +64,7 @@ import quickjs.qjs_is_array
 import quickjs.qjs_is_error
 import quickjs.qjs_is_exception
 import quickjs.qjs_is_function
+import quickjs.qjs_is_instance_of
 import quickjs.qjs_is_string
 import quickjs.qjs_is_undefined
 import quickjs.qjs_json_stringify
@@ -77,8 +76,46 @@ import quickjs.qjs_to_int64
 import quickjs.qjs_value_is_nan
 import quickjs.qjs_write_object
 
+/**
+ * The most elements of an array that are converted. An array can claim any length up to 4 billion
+ * without holding anything (new Array(4294967295)).
+ */
+private const val MAX_CONVERTED_ARRAY_LENGTH = 16_777_216L
+
+/**
+ * How deep values may be nested in each other when they are converted. Every level takes stack
+ * of the thread: a few KB in an optimized build, about 20 KB in a debug build.
+ */
+private const val MAX_CONVERSION_DEPTH = 128
+
+/**
+ * The objects whose conversion is under way on this thread, the outermost first, and null where
+ * the value is not an object. A value that is found in here contains itself.
+ */
+@OptIn(ExperimentalForeignApi::class)
+@ThreadLocal
+private val conversionPath = ArrayList<COpaquePointer?>()
+
 @OptIn(ExperimentalForeignApi::class)
 internal fun CValue<QJSValue>.toKtValue(context: CPointer<JSContext>): Any? {
+    val path = conversionPath
+    val obj = if (JsValueGetNormTag(this) == JS_TAG_OBJECT) JsValueGetPtr(this) else null
+    if (obj != null && path.any { it == obj }) {
+        circularRefError()
+    }
+    if (path.size >= MAX_CONVERSION_DEPTH) {
+        qjsError("The value is nested more than $MAX_CONVERSION_DEPTH levels deep.")
+    }
+    path.add(obj)
+    try {
+        return convert(context)
+    } finally {
+        path.removeAt(path.lastIndex)
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun CValue<QJSValue>.convert(context: CPointer<JSContext>): Any? {
     val tag = JsValueGetNormTag(this)
     return when {
         tag == JS_TAG_NULL || tag == JS_TAG_UNDEFINED || tag == JS_TAG_UNINITIALIZED -> null
@@ -93,7 +130,7 @@ internal fun CValue<QJSValue>.toKtValue(context: CPointer<JSContext>): Any? {
 
         tag == JS_TAG_INT -> memScoped {
             val out = alloc<int64_tVar>()
-            qjs_to_int64(context, out.ptr, this@toKtValue)
+            qjs_to_int64(context, out.ptr, this@convert)
             out.value
         }
 
@@ -103,7 +140,7 @@ internal fun CValue<QJSValue>.toKtValue(context: CPointer<JSContext>): Any? {
             } else {
                 memScoped {
                     val out = alloc<double_tVar>()
-                    qjs_to_float64(context, out.ptr, this@toKtValue)
+                    qjs_to_float64(context, out.ptr, this@convert)
                     out.value
                 }
             }
@@ -123,7 +160,7 @@ internal fun CValue<QJSValue>.toKtValue(context: CPointer<JSContext>): Any? {
                 val bufferPtr = qjs_write_object(
                     ctx = context,
                     psize = length.ptr,
-                    obj = this@toKtValue,
+                    obj = this@convert,
                     flags = flags
                 ) ?: qjsError("Cannot write bytecode from the result.")
                 val buffer = bufferPtr.readBytes(length.value.toInt())
@@ -143,12 +180,12 @@ internal fun CValue<QJSValue>.toKtValue(context: CPointer<JSContext>): Any? {
         tag == JS_TAG_OBJECT -> {
             val globalThis = qjs_get_global_object(context)
             try {
-                when {
-                    isPromise(context, globalThis) -> JsPromise(value = this)
-                    isUint8Array(context, globalThis) -> jsUint8ArrayToKtUByteArray(context, this)
-                    isInt8Array(context, globalThis) -> jsInt8ArrayToKtByteArray(context, this)
-                    isSet(context, globalThis) -> jsSetToKtSet(context, this)
-                    isMap(context, globalThis) -> jsMapToKtMap(context, this)
+                when (constructorAmong(context, globalThis, CONVERTED_KINDS)) {
+                    "Promise" -> JsPromise(value = this)
+                    "Uint8Array" -> jsUint8ArrayToKtUByteArray(context, this)
+                    "Int8Array" -> jsInt8ArrayToKtByteArray(context, this)
+                    "Set" -> jsSetToKtSet(context, this)
+                    "Map" -> jsMapToKtMap(context, this)
                     else -> jsObjectToKtJsObject(context, this)
                 }
             } finally {
@@ -160,6 +197,34 @@ internal fun CValue<QJSValue>.toKtValue(context: CPointer<JSContext>): Any? {
             qjsError("Cannot convert js type to kotlin type. JS value tag: $tag")
         }
     }
+}
+
+/** The global constructors whose instances are converted in a way of their own. */
+private val CONVERTED_KINDS = arrayOf("Promise", "Uint8Array", "Int8Array", "Set", "Map")
+
+/**
+ * The first of the global constructors [names] that this value is an instance of, or null when it
+ * is an instance of none. Fails when the engine cannot tell, which it cannot once its stack is
+ * used up: taken for a plain object, a Set or a Map would arrive as an empty object.
+ */
+@OptIn(ExperimentalForeignApi::class)
+private fun CValue<QJSValue>.constructorAmong(
+    context: CPointer<JSContext>,
+    globalThis: CValue<QJSValue>,
+    names: Array<String>,
+): String? {
+    for (name in names) {
+        val constructor = qjs_get_property_str(context, globalThis, name)
+        if (qjs_is_undefined(constructor) == 1) continue
+        val result = qjs_is_instance_of(context, this, constructor)
+        qjs_free_value(context, constructor)
+        if (result < 0) {
+            checkContextException(context)
+            qjsError("Cannot tell whether the value is a $name.")
+        }
+        if (result == 1) return name
+    }
+    return null
 }
 
 @OptIn(ExperimentalForeignApi::class)
@@ -286,6 +351,18 @@ private fun jsArrayToKtList(
         qjs_to_int64(context, length.ptr, this)
     }
 
+    if (length.value !in 0..MAX_CONVERTED_ARRAY_LENGTH) {
+        qjsError("An array of ${length.value} elements is too large to be converted.")
+    }
+    // The engine is asked whether it has stack left, because nothing else would ask: a Set, a Map
+    // and an object are converted with calls into the engine, which refuses them once the stack
+    // it may use is used up, and an array is converted without. The question is one that no
+    // script can change the answer of, as it could that of a call.
+    if (qjs_check_stack(context) != 0) {
+        checkContextException(context)
+        qjsError("Cannot convert an array nested this deep.")
+    }
+
     List(length.value.toInt()) {
         qjs_get_property_uint32(context, array, it.toUInt()).use(context) {
             if (this.isTheSameObject(array)) {
@@ -305,10 +382,21 @@ private fun jsSetToKtSet(
 
     val keysFunc = qjs_get_property_str(context, set, "keys")
     val iterator = qjs_call(context, keysFunc, set, 0, null)
+    if (qjs_is_exception(iterator) == 1) {
+        freeJsValues(context, keysFunc)
+        checkContextException(context)
+        qjsError("Cannot read the elements of the Set.")
+    }
     val nextFunc = qjs_get_property_str(context, iterator, "next")
     try {
         while (true) {
             val entry = qjs_call(context, nextFunc, iterator, 0, null)
+            if (qjs_is_exception(entry) == 1) {
+                // The engine could not go on, which it says when its stack is used up. A value
+                // that is nested deep enough gets there before it gets to the limit of this file
+                checkContextException(context)
+                qjsError("Cannot read the next element of the Set.")
+            }
             try {
                 val isDone = qjs_get_property_str(context, entry, "done").use(context) {
                     qjs_to_bool(context, this) == 1
@@ -342,10 +430,20 @@ private fun jsMapToKtMap(
 
     val entriesFunc = qjs_get_property_str(context, set, "entries")
     val iterator = qjs_call(context, entriesFunc, set, 0, null)
+    if (qjs_is_exception(iterator) == 1) {
+        freeJsValues(context, entriesFunc)
+        checkContextException(context)
+        qjsError("Cannot read the entries of the Map.")
+    }
     val nextFunc = qjs_get_property_str(context, iterator, "next")
     try {
         while (true) {
             val entry = qjs_call(context, nextFunc, iterator, 0, null)
+            if (qjs_is_exception(entry) == 1) {
+                // See jsSetToKtSet()
+                checkContextException(context)
+                qjsError("Cannot read the next entry of the Map.")
+            }
             try {
                 val isDone = qjs_get_property_str(context, entry, "done").use(context) {
                     qjs_to_bool(context, this) == 1
