@@ -698,10 +698,22 @@ actual class QuickJs private constructor(
                 EvaluationWaits.waitOrJoin(caller.waitNode, rootEvaluation)
             }
             if (caller == null || holder == null) {
+                // The caller waits until this evaluation has ended, and no longer: the wait is
+                // taken back before another evaluation can hold this runtime. Left a moment
+                // longer, it would say that the caller waits for that one
+                val waiting = caller?.waitNode
+                var noted = waiting != null
+                val waitOver = {
+                    if (noted && waiting != null) {
+                        noted = false
+                        EvaluationWaits.waitEnded(waiting, rootEvaluation)
+                    }
+                }
                 try {
-                    return evalRoot(block)
+                    return evalRoot(block, waitOver)
                 } finally {
-                    if (caller != null) EvaluationWaits.waitEnded(caller.waitNode, rootEvaluation)
+                    // For an evaluation that did not get as far as holding the runtime
+                    waitOver()
                 }
             }
             val holderSession = holder.session as EvaluationSession
@@ -739,9 +751,13 @@ actual class QuickJs private constructor(
         }
     }
 
-    /** Runs a root evaluation: one at a time, with its own time limit, interrupt and clean-up. */
+    /**
+     * Runs a root evaluation: one at a time, with its own time limit, interrupt and clean-up.
+     * [ended] is called when it is over, before another root evaluation can begin.
+     */
     private suspend inline fun evalRoot(
         crossinline block: () -> JsPromise,
+        noinline ended: () -> Unit,
     ): Any? {
         return rootEvaluationMutex.withLock {
             evalException = null
@@ -793,6 +809,7 @@ actual class QuickJs private constructor(
                         resetInterruptState(0L)
                     }
                 }
+                ended()
                 rootEvaluation.holder = null
             }
         }
@@ -801,7 +818,9 @@ actual class QuickJs private constructor(
     /** Cancels the async functions of [session] that are still running. May be called on any thread. */
     private fun cancelAsyncJobsOf(session: EvaluationSession) {
         val jobs = jobsMutex.withLockSync {
-            asyncJobs.filter { it.session === session && it.job.isActive }.map { it.job }
+            // Not only the active ones: an async function is in the list a moment before it
+            // is started, and one that is cancelled then does not start
+            asyncJobs.filter { it.session === session && !it.job.isCompleted }.map { it.job }
         }
         jobs.forEach { it.cancel() }
     }
