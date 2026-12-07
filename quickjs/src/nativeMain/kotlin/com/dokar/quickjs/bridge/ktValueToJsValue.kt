@@ -89,7 +89,10 @@ internal fun newJsString(context: CPointer<JSContext>, text: String): CValue<QJS
 internal fun ktErrorToJsError(context: CPointer<JSContext>, error: Throwable): CValue<QJSValue> {
     val jsError = qjs_new_error(context)
 
-    val name = qjs_new_string(context, error::class.qualifiedName!!.cstr)
+    // A class without a name of its own, an anonymous object or a class declared inside a
+    // function, has no qualified name on Kotlin/Native
+    val className = error::class.qualifiedName ?: error::class.simpleName ?: "Error"
+    val name = qjs_new_string(context, className.cstr)
     qjs_set_property_str(context, jsError, "name", name)
 
     val ktMessage = error.message
