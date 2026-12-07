@@ -88,6 +88,9 @@ internal fun newJsString(context: CPointer<JSContext>, text: String): CValue<QJS
 /** How much of a message is kept when all of it does not fit in the memory of the runtime. */
 private const val MESSAGE_KEPT = 200
 
+/** How deep lists, sets, maps, objects and arrays may be nested in a value for a script. */
+private const val MAX_CONTAINER_DEPTH = 128
+
 @OptIn(ExperimentalForeignApi::class, ExperimentalNativeApi::class)
 internal fun ktErrorToJsError(context: CPointer<JSContext>, error: Throwable): CValue<QJSValue> {
     val jsError = qjs_new_error(context)
@@ -420,6 +423,11 @@ private fun Any?.toJsValueInside(
         return toJsValue(context, containers).orEngineError(context)
     }
     val identityHashCode = this.identityHashCode()
+    // Every level takes stack, here and in the engine: a value that is nested without an end
+    // would use up the stack of the thread. The limit is the one of the JNI converter
+    if (containers.path.size >= MAX_CONTAINER_DEPTH) {
+        qjsError("The value is nested more than $MAX_CONTAINER_DEPTH levels deep.")
+    }
     if (!containers.path.add(identityHashCode)) {
         circularRefError()
     }

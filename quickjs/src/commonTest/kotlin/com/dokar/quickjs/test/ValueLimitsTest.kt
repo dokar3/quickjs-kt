@@ -210,6 +210,26 @@ class ValueLimitsTest {
     }
 
     @Test
+    fun valueFromKotlinNestedDeeperThanTheLimitIsRefused() = runTest {
+        quickJs {
+            function("nested") { args ->
+                var value: Any = 7
+                repeat((args[0] as Number).toInt()) { value = listOf(value) }
+                value
+            }
+            // The script counts the levels: handed back, the value would meet the limit of the
+            // other direction
+            val levelsOf = { levels: Int ->
+                "(() => { let v = nested($levels); let n = 0; while (Array.isArray(v)) { v = v[0]; n++; } return n; })()"
+            }
+
+            assertEquals(MAX_DEPTH, evaluate<Int>(levelsOf(MAX_DEPTH)))
+            val error = assertFailsWith<QuickJsException> { evaluate<Int>(levelsOf(MAX_DEPTH + 1)) }
+            assertContains(error.message.orEmpty(), "nested more than $MAX_DEPTH levels deep")
+        }
+    }
+
+    @Test
     fun deepSetIsRefusedWhenTheStackIsNearlyUsedUp() = runTest {
         quickJs {
             maxStackSize = STACK_LIMIT
@@ -255,6 +275,9 @@ class ValueLimitsTest {
 
         /** A nesting that there is stack for in every build. */
         const val NOT_DEEP = 8
+
+        /** How deep lists may be nested in a value from Kotlin. */
+        const val MAX_DEPTH = 128
 
         /** The most elements of an array that are converted. */
         const val MAX_ARRAY_LENGTH = 16_777_216
