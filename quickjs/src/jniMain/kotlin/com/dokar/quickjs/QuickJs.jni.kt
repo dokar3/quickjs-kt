@@ -525,7 +525,6 @@ actual class QuickJs private constructor(
                 if (pollInterrupt()) throw QuickJsInterruptedException(e.message)
                 throw e
             } finally {
-                interruptOnCancel.complete()
                 // The flags are reset with the engine in hand, and the stack limit is restored
                 // first when an interrupt has fired. An interrupt sets the limit to 1 byte.
                 // Reset without the engine, the flags could be cleared just after a script
@@ -534,13 +533,14 @@ actual class QuickJs private constructor(
                 // later evaluation failed with "stack overflow".
                 withContext(NonCancellable) {
                     jsMutex.withLock {
+                        // Not before the engine is in hand: a host function of this evaluation
+                        // may be running a script that keeps it, and until then cancelling the
+                        // caller has to go on interrupting that script
+                        interruptOnCancel.complete()
                         if (!isClosed && wasInterrupted()) {
                             clearPendingJobs(runtime, globals, maxStackSize)
                         }
                         resetInterruptState(0L)
-                        // From here on no evaluation of a host function of this one starts or
-                        // goes on: it would run with the flags that were just reset
-                        session.ended = true
                     }
                 }
             }
@@ -591,6 +591,11 @@ actual class QuickJs private constructor(
             handleException(session, evaluation, isRoot)
             return result
         } finally {
+            // From here on no evaluation of a host function of this one starts or goes on. One
+            // that started now could keep the engine for as long as its script runs, with the
+            // clean-up below waiting for it, and it would run on with the flags of this
+            // evaluation reset.
+            if (isRoot) session.ended = true
             val handle = resultHandle
             val clearJobs = isRoot && pollInterrupt()
             if (handle != null || isRoot) {
@@ -1309,10 +1314,13 @@ actual class QuickJs private constructor(
         val unhandledRejections = linkedMapOf<Long, Throwable>()
 
         /**
-         * Set when the evaluation that this session was made for has ended. Its host functions
-         * were cancelled then, and an evaluation that one of them still makes must not run: no
-         * time limit and no cancellation would apply to it any more. Guarded by [jsMutex].
+         * Set when the evaluation that this session was made for begins its clean-up. Its host
+         * functions are cancelled then, and an evaluation that one of them still makes on this
+         * instance must not run: no time limit and no cancellation would apply to it any more.
+         * Set once, by the root evaluation. Read with [jsMutex] held where an evaluation is
+         * refused, so that one that was let in is over before the flags are reset.
          */
+        @Volatile
         var ended = false
 
         companion object Key : CoroutineContext.Key<EvaluationSession>
