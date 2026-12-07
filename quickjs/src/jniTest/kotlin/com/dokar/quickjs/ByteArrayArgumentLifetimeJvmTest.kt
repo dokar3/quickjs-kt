@@ -3,6 +3,7 @@ package com.dokar.quickjs
 import com.dokar.quickjs.binding.function
 import kotlinx.coroutines.test.runTest
 import java.lang.ref.WeakReference
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertTrue
 
@@ -22,9 +23,18 @@ class ByteArrayArgumentLifetimeJvmTest {
             val earlier = ArrayList<WeakReference<ByteArray>>()
             var freeDuringTheEvaluation = 0
             function("take") { args ->
-                // The arrays of the earlier calls: by now only this list knows of them
-                System.gc()
-                freeDuringTheEvaluation = earlier.count { it.get() == null }
+                // The arrays of the earlier calls: by now only this list knows of them. In the
+                // last call they are looked for. A collection is only asked for and may come
+                // later, so it is asked for until enough of them are gone, for a while
+                if (earlier.size == CALLS - 1) {
+                    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS)
+                    while (true) {
+                        System.gc()
+                        freeDuringTheEvaluation = earlier.count { it.get() == null }
+                        if (freeDuringTheEvaluation >= CALLS / 2 || System.nanoTime() > deadline) break
+                        Thread.sleep(20)
+                    }
+                }
                 earlier += WeakReference((args[0] as UByteArray).asByteArray())
             }
 
@@ -46,5 +56,8 @@ class ByteArrayArgumentLifetimeJvmTest {
     private companion object {
         const val SIZE = 64 * 1024
         const val CALLS = 20
+
+        /** How long the arrays are given to be collected. */
+        const val WAIT_SECONDS = 20L
     }
 }

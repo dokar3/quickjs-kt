@@ -1,5 +1,6 @@
 package com.dokar.quickjs
 
+import com.dokar.quickjs.binding.function
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -7,8 +8,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 
 /**
- * The limits of a conversion to Kotlin that are checked on the JVM only: there the stack that a
- * level takes is small.
+ * Two things about the limits of a conversion to Kotlin that are checked on the JVM only: there
+ * the stack that a level takes is small, and an object leaves out a property whose value cannot
+ * be converted.
  */
 class ConversionLimitsJvmTest {
     @Test
@@ -30,6 +32,38 @@ class ConversionLimitsJvmTest {
 
             val error = assertFailsWith<QuickJsException> { evaluate<Any?>(nested(LIMIT + 1)) }
             assertContains(error.message!!, "nested more than $LIMIT levels deep")
+        }
+    }
+
+    @Test
+    fun refusalThatAScriptCaughtInAHostCallDoesNotRefuseTheValueAroundIt() = runTest {
+        quickJs {
+            function("take") { null }
+
+            // The argument of take() is refused for its size, inside the conversion of the
+            // object, and the script catches that. It is over then: a property that fails
+            // afterwards is left out, as it is without the call, and the object arrives. The
+            // getter fails from its second reading on, because the first one is not the
+            // conversion: an object is turned into JSON before, to find a value that contains
+            // itself, and a getter that fails there fails the evaluation
+            val result = evaluate<Any?>(
+                """
+                let reads = 0;
+                ({
+                    get probe() {
+                        try { take(new Array(16777217)); } catch (e) {}
+                        return 1;
+                    },
+                    keep: 7,
+                    get omit() {
+                        if (reads++ > 0) throw new Error("skip");
+                        return 0;
+                    }
+                })
+                """.trimIndent()
+            )
+
+            assertEquals("{probe=1, keep=7}", (result as Map<*, *>).toMap().toString())
         }
     }
 
