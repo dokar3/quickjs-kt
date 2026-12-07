@@ -7,7 +7,6 @@ import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.memScoped
 import quickjs.JSContext
 import quickjs.JS_GetRuntime
-import quickjs.JS_UpdateStackTop
 import quickjs.JsNull
 import quickjs.QJSValue
 import quickjs.qjs_call
@@ -20,7 +19,7 @@ internal fun CPointer<JSContext>.invokeJsFunction(
 ): Unit = memScoped {
     val context = this@invokeJsFunction
 
-    JS_UpdateStackTop(JS_GetRuntime(context))
+    updateStackTop(JS_GetRuntime(context))
 
     val jsArgs = Array(args.size) { JsNull() }
     for (i in jsArgs.indices) {

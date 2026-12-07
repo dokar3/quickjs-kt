@@ -25,7 +25,6 @@ import quickjs.JS_TAG_FUNCTION_BYTECODE
 import quickjs.JS_TAG_MODULE
 import quickjs.JS_TAG_NULL
 import quickjs.JS_TAG_UNINITIALIZED
-import quickjs.JS_UpdateStackTop
 import quickjs.JsValueGetNormTag
 import quickjs.JsValueGetPtr
 import quickjs.QJSValue
@@ -54,7 +53,7 @@ internal fun CPointer<JSContext>.compile(
         evalFlags = evalFlags or JS_EVAL_TYPE_MODULE
     }
     val cStr = code.cstr
-    JS_UpdateStackTop(JS_GetRuntime(this))
+    updateStackTop(JS_GetRuntime(this))
     val result = qjs_eval(
         ctx = this,
         input = cStr,
@@ -81,7 +80,7 @@ internal fun CPointer<JSContext>.compile(
 @Throws(QuickJsException::class)
 internal fun CPointer<JSContext>.resolveModuleGraph(bytecode: ByteArray): String = memScoped {
     val buffer = bytecode.toBytecodeBuffer()
-    JS_UpdateStackTop(JS_GetRuntime(this@resolveModuleGraph))
+    updateStackTop(JS_GetRuntime(this@resolveModuleGraph))
     val entry = qjs_read_object(
         ctx = this@resolveModuleGraph,
         buf = buffer,
@@ -124,7 +123,7 @@ internal fun CPointer<JSContext>.evaluate(
         evalFlags = evalFlags or JS_EVAL_TYPE_MODULE
     }
     val cStr = code.cstr
-    JS_UpdateStackTop(JS_GetRuntime(context))
+    updateStackTop(JS_GetRuntime(context))
     val result = qjs_eval(
         ctx = this,
         input = cStr,
@@ -143,7 +142,7 @@ internal fun CPointer<JSContext>.evaluate(
     val context = this@evaluate
 
     val buffer = bytecode.toBytecodeBuffer()
-    JS_UpdateStackTop(JS_GetRuntime(context))
+    updateStackTop(JS_GetRuntime(context))
     val jsValue = qjs_read_object(
         ctx = context,
         buf = buffer,
@@ -175,7 +174,7 @@ private fun handleEvalResult(
     result: CValue<QJSValue>
 ): JsPromise {
     try {
-        JS_UpdateStackTop(JS_GetRuntime(context))
+        updateStackTop(JS_GetRuntime(context))
         checkContextException(context)
         val ktValue = result.toKtValue(context)
         if (ktValue !is JsPromise) {
