@@ -73,6 +73,31 @@ class ValueCastingTest {
     }
 
     @Test
+    fun doubleToFloatAtAndBelowZero() {
+        assertEquals(0f, castValueOrThrow(0.0, typeOf<Float>()))
+        assertEquals(-1.5f, castValueOrThrow(-1.5, typeOf<Float>()))
+        assertEquals(-Float.MAX_VALUE, castValueOrThrow(-Float.MAX_VALUE.toDouble(), typeOf<Float>()))
+        assertFails { castValueOrThrow(-Double.MAX_VALUE, typeOf<Float>()) }
+            .also { assertContains(it.message!!, "value out of range.") }
+        assertFails { castValueOrThrow(-Double.MIN_VALUE, typeOf<Float>()) }
+            .also { assertContains(it.message!!, "value out of range.") }
+    }
+
+    @Test
+    fun doubleToLong() {
+        // What the engine hands over for 2 ** 31, 2 ** 53 and -(2 ** 40)
+        assertEquals(2147483648L, castValueOrThrow(2147483648.0, typeOf<Long>()))
+        assertEquals(9007199254740992L, castValueOrThrow(9007199254740992.0, typeOf<Long>()))
+        assertEquals(-1099511627776L, castValueOrThrow(-1099511627776.0, typeOf<Long>()))
+        assertFails { castValueOrThrow(1.5, typeOf<Long>()) }
+            .also { assertContains(it.message!!, "not a whole number.") }
+        assertFails { castValueOrThrow(Double.NaN, typeOf<Long>()) }
+        assertFails { castValueOrThrow(1e19, typeOf<Long>()) }
+            .also { assertContains(it.message!!, "value out of range.") }
+        assertFails { castValueOrThrow(Double.POSITIVE_INFINITY, typeOf<Long>()) }
+    }
+
+    @Test
     fun unsupportedCasting() {
         assertFails { castValueOrThrow("", typeOf<Float>()) }
         assertFails { castValueOrThrow(1, typeOf<Float>()) }

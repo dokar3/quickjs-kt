@@ -37,6 +37,13 @@ internal actual fun <T : Any?> castValueOr(
             }
         }
 
+        Long::class -> {
+            if (value is Double) {
+                // Double -> long
+                return safeCastToLongOrThrow(value) as T
+            }
+        }
+
         Float::class -> {
             when (value) {
                 is Double -> {
