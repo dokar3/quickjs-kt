@@ -42,6 +42,15 @@ void throw_circular_ref_error(JSContext *context) {
 static __thread jobject container_path[MAX_CONTAINER_DEPTH];
 static __thread int container_depth = 0;
 
+/**
+ * Where in the path the value under way begins. A Set and a Map are made by calling their global
+ * constructors, which a script can have replaced with a function of its own, and that function
+ * can call a host function. What it returns is converted while the Set or Map is still on the
+ * path, and is a value of its own: a container of the outer value that is in it does not contain
+ * itself. The depth is counted over all of them, because the stack is used by all of them.
+ */
+static __thread int container_start = 0;
+
 /** Puts a container on the path. Says no, with an error thrown, when the path is full. */
 static int enter_container(JSContext *context, jobject container) {
     if (container_depth >= MAX_CONTAINER_DEPTH) {
@@ -157,7 +166,7 @@ int visit_or_circular_ref_error(JNIEnv *env, JSContext *context,
     if (current == NULL) {
         return 0;
     }
-    for (int i = 0; i < container_depth; i++) {
+    for (int i = container_start; i < container_depth; i++) {
         if ((*env)->IsSameObject(env, container_path[i], current)) {
             throw_circular_ref_error(context);
             return 1;
@@ -212,7 +221,11 @@ JSValue new_js_object_from_constructor(JSContext *context, const char *construct
         JS_Throw(context, new_js_error(context, "TypeMappingError", message, 0, NULL));
         result = JS_EXCEPTION;
     } else {
+        // What a host function returns while the constructor runs is a value of its own
+        int outer_start = container_start;
+        container_start = container_depth;
         result = JS_CallConstructor(context, js_constructor, argc, argv);
+        container_start = outer_start;
     }
 
     JS_FreeValue(context, js_constructor);

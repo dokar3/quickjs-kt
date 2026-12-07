@@ -46,6 +46,36 @@ class ConversionInsideAConversionTest {
     }
 
     @Test
+    fun hostFunctionCalledByAReplacedConstructorMayReturnAPartOfTheOuterValue() = runTest {
+        quickJs {
+            // A Map from Kotlin is made by calling the global Map, which this script replaces
+            // with a function that calls a host function. Its answer holds the map that is
+            // being converted: a value of its own, in which that map does not contain itself
+            val map = mapOf("k" to 1)
+            function("outer") { map }
+            function("inner") { listOf(map) }
+
+            val sizes = evaluate<String>(
+                """
+                const OriginalMap = Map;
+                let first = true;
+                let inside = 'not called';
+                globalThis.Map = function (entries) {
+                    if (first) {
+                        first = false;
+                        inside = inner().length + ' in the list';
+                    }
+                    return new OriginalMap(entries);
+                };
+                outer().size + ' in the map, ' + inside
+                """.trimIndent()
+            )
+
+            assertEquals("1 in the map, 1 in the list", sizes)
+        }
+    }
+
+    @Test
     fun valueThatContainsItselfIsRefusedInsideAnotherConversionToo() = runTest {
         quickJs {
             function("take") { null }
