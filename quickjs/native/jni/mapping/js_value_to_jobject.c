@@ -64,6 +64,15 @@ jthrowable js_error_to_java_error(JNIEnv *env, JSContext *context, JSValue error
                 java_error_cls = NULL;
                 (*env)->DeleteLocalRef(env, exception);
             }
+            // The name of an error is text that a script chooses. Only a class of errors is
+            // created from it. Any other class with a constructor that takes a string would be
+            // created as well, and what such a constructor does is up to the class:
+            // java.io.PrintWriter empties the file its string names.
+            if (java_error_cls != NULL &&
+                !(*env)->IsAssignableFrom(env, java_error_cls, cls_throwable(env))) {
+                (*env)->DeleteLocalRef(env, java_error_cls);
+                java_error_cls = NULL;
+            }
             free(maybe_cls_name);
         }
     }
