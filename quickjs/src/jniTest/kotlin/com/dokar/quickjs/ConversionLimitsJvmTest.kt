@@ -67,6 +67,40 @@ class ConversionLimitsJvmTest {
         }
     }
 
+    @Test
+    fun mapEntryWhoseKeyCannotBeSetEndsWithTheErrorOfTheKey() = runTest {
+        quickJs {
+            function("map") { mapOf("k" to 1) }
+
+            // A Map is made of an array of [key, value] arrays. With setters on Array.prototype
+            // both elements of such an array can fail to be set. The first error ends it
+            val message = evaluate<String>(
+                """
+                Object.defineProperty(Array.prototype, '0', {
+                    configurable: true,
+                    set(value) { throw new Error('first'); },
+                });
+                Object.defineProperty(Array.prototype, '1', {
+                    configurable: true,
+                    set(value) { throw new Error('second'); },
+                });
+                let message;
+                try {
+                    map();
+                    message = 'converted';
+                } catch (e) {
+                    message = e.message;
+                }
+                delete Array.prototype[0];
+                delete Array.prototype[1];
+                message
+                """.trimIndent()
+            )
+
+            assertEquals("first", message)
+        }
+    }
+
     private companion object {
         /** How deep values may be nested in each other when they are converted. */
         const val LIMIT = 128

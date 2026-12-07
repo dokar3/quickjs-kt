@@ -91,6 +91,9 @@ private const val MESSAGE_KEPT = 200
 @OptIn(ExperimentalForeignApi::class, ExperimentalNativeApi::class)
 internal fun ktErrorToJsError(context: CPointer<JSContext>, error: Throwable): CValue<QJSValue> {
     val jsError = qjs_new_error(context)
+    // No memory for an error object. The error of the engine is pending and is the caller's:
+    // nothing is set on what is no object, and nothing below may take the pending error away
+    if (qjs_is_exception(jsError) == 1) return jsError
 
     // A class without a name of its own, an anonymous object or a class declared inside a
     // function, has no qualified name on Kotlin/Native

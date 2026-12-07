@@ -99,23 +99,26 @@ static int converted_before(jint hash) {
     if (converted_count * 2 >= converted_capacity) {
         uint32_t capacity = converted_capacity == 0 ? 64 : converted_capacity * 2;
         jint *hashes = calloc(capacity, sizeof(jint));
-        if (hashes == NULL) {
-            // Not noted: the value is converted as if nothing in it were used twice
-            return 0;
-        }
-        for (uint32_t i = 0; i < converted_capacity; i++) {
-            jint moved = converted_hashes[i];
-            if (moved != 0) {
-                uint32_t at = ((uint32_t) moved * 2654435761u) & (capacity - 1);
-                while (hashes[at] != 0) {
-                    at = (at + 1) & (capacity - 1);
+        // Without memory for a larger table the one there is goes on being used
+        if (hashes != NULL) {
+            for (uint32_t i = 0; i < converted_capacity; i++) {
+                jint moved = converted_hashes[i];
+                if (moved != 0) {
+                    uint32_t at = ((uint32_t) moved * 2654435761u) & (capacity - 1);
+                    while (hashes[at] != 0) {
+                        at = (at + 1) & (capacity - 1);
+                    }
+                    hashes[at] = moved;
                 }
-                hashes[at] = moved;
             }
+            free(converted_hashes);
+            converted_hashes = hashes;
+            converted_capacity = capacity;
         }
-        free(converted_hashes);
-        converted_hashes = hashes;
-        converted_capacity = capacity;
+    }
+    if (converted_capacity == 0) {
+        // No table at all: the value is converted as if nothing in it were used twice
+        return 0;
     }
     uint32_t at = ((uint32_t) hash * 2654435761u) & (converted_capacity - 1);
     while (converted_hashes[at] != 0) {
@@ -123,6 +126,11 @@ static int converted_before(jint hash) {
             return 1;
         }
         at = (at + 1) & (converted_capacity - 1);
+    }
+    if (converted_count + 1 >= converted_capacity) {
+        // The table could not grow and has one free place left, which ends the search above.
+        // Not noted: a container that is in the table is still found there
+        return 0;
     }
     converted_hashes[at] = hash;
     converted_count++;
@@ -360,10 +368,14 @@ JSValue java_map_to_js_map(JNIEnv *env, JSContext *context,
             JS_FreeValue(context, js_key);
             JS_FreeValue(context, js_value);
         } else {
-            // Both are set, so that the engine has freed both when one of them fails
+            // The engine frees what it is given to set, also when it fails. The value is not
+            // set when the key could not be: a script can have given Array.prototype setters,
+            // and the error of the second would take the place of the first
             entry_failed = JS_SetPropertyUint32(context, js_entry, 0, js_key) < 0;
-            if (JS_SetPropertyUint32(context, js_entry, 1, js_value) < 0) {
-                entry_failed = 1;
+            if (entry_failed) {
+                JS_FreeValue(context, js_value);
+            } else {
+                entry_failed = JS_SetPropertyUint32(context, js_entry, 1, js_value) < 0;
             }
             if (entry_failed) {
                 JS_FreeValue(context, js_entry);
@@ -545,6 +557,11 @@ static void set_js_error_stack(JNIEnv *env, JSContext *context, JSValue error,
 
 JSValue java_throwable_to_js_error(JNIEnv *env, JSContext *context, jthrowable throwable) {
     JSValue error = JS_NewError(context);
+    if (JS_IsException(error)) {
+        // No memory for an error object. The error of the engine is pending and is the caller's:
+        // nothing is set on what is no object, and nothing below may take the pending error away
+        return error;
+    }
 
     jclass exceptionClass = (*env)->GetObjectClass(env, throwable);
 
@@ -576,11 +593,13 @@ JSValue java_throwable_to_js_error(JNIEnv *env, JSContext *context, jthrowable t
                        ((unsigned char) utf8.data[kept] & 0xC0) == 0x80) {
                     kept--;
                 }
+                // Copied by its length: the message may have zero characters in it
                 char shortened[MESSAGE_KEPT + 128];
-                snprintf(shortened, sizeof(shortened),
-                         "%.*s... (the message of %llu bytes did not fit in the memory of the "
-                         "runtime)", (int) kept, utf8.data, (unsigned long long) utf8.length);
-                js_message = JS_NewString(context, shortened);
+                memcpy(shortened, utf8.data, kept);
+                int note = snprintf(shortened + kept, sizeof(shortened) - kept,
+                                    "... (the message of %llu bytes did not fit in the memory of "
+                                    "the runtime)", (unsigned long long) utf8.length);
+                js_message = JS_NewStringLen(context, shortened, kept + (size_t) note);
             }
             jni_utf8_string_release(&utf8);
             if (JS_IsException(js_message)) {

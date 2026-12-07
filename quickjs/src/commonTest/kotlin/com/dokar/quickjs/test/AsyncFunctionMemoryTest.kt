@@ -260,7 +260,7 @@ class AsyncFunctionMemoryTest {
         quickJs {
             memoryLimit = MEMORY_LIMIT / 4
             // The message alone is larger than the limit
-            val message = "m".repeat(MEMORY_LIMIT.toInt() / 4 + LARGE_RESULT_LENGTH)
+            val message = "m\u0000" + "m".repeat(MEMORY_LIMIT.toInt() / 4 + LARGE_RESULT_LENGTH)
             asyncFunction("fails") { throw IllegalStateException(message) }
             asyncFunction("small") { "small" }
 
@@ -282,8 +282,9 @@ class AsyncFunctionMemoryTest {
                 )
             }
 
-            // The error arrives with the beginning of its message
-            assertTrue(caught.startsWith("mmmm"), "The call was rejected with: $caught")
+            // The error arrives with the beginning of its message, which does not end at a
+            // zero character
+            assertTrue(caught.startsWith("m\u0000mmm"), "The call was rejected with: $caught")
             assertTrue(
                 "did not fit in the memory of the runtime" in caught,
                 "The call was rejected with: $caught",

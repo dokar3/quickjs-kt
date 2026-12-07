@@ -183,6 +183,33 @@ class ValueLimitsTest {
     }
 
     @Test
+    fun conversionEndsWhenTheNameOfAKindOfObjectCannotBeRead() = runTest {
+        quickJs {
+            // A script can give one of the names a getter that fails. The conversion of an object
+            // ends there, with that error, and no other name is read after it. Both converters
+            // read Uint8Array before Int8Array
+            evaluate<Any?>(
+                """
+                globalThis.read = [];
+                Object.defineProperty(globalThis, 'Uint8Array', {
+                    configurable: true,
+                    get() { throw new Error('No Uint8Array here'); },
+                });
+                Object.defineProperty(globalThis, 'Int8Array', {
+                    configurable: true,
+                    get() { read.push('Int8Array'); return undefined; },
+                });
+                0
+                """.trimIndent()
+            )
+
+            val error = assertFailsWith<QuickJsException> { evaluate<Any?>("({ a: 1 })") }
+            assertContains(error.message.orEmpty(), "No Uint8Array here")
+            assertEquals("none", evaluate<String>("read.join() || 'none'"))
+        }
+    }
+
+    @Test
     fun deepSetIsRefusedWhenTheStackIsNearlyUsedUp() = runTest {
         quickJs {
             maxStackSize = STACK_LIMIT

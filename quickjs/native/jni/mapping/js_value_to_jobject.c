@@ -239,6 +239,12 @@ static int is_instance(JSContext *context, JSValue global_this, JSValue value,
         return 0;
     }
     JSValue constructor = JS_GetPropertyStr(context, global_this, constructor_name);
+    if (JS_IsException(constructor)) {
+        // The name could not be read: a script can have given it a getter that fails. Its error
+        // is pending, and no other name is read after it
+        *failed = 1;
+        return 0;
+    }
     // A script can assign anything to these names. A value is an instance of nothing that is not
     // an object, and the engine fails when it is asked
     if (!JS_IsObject(constructor)) {

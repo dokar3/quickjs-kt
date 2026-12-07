@@ -234,6 +234,12 @@ private fun CValue<QJSValue>.constructorAmong(
 ): String? {
     for (name in names) {
         val constructor = qjs_get_property_str(context, globalThis, name)
+        if (JsValueGetNormTag(constructor) == JS_TAG_EXCEPTION) {
+            // The name could not be read: a script can have given it a getter that fails. The
+            // conversion ends with its error, and no other name is read after it
+            checkContextException(context)
+            qjsError("Cannot tell whether the value is a $name.")
+        }
         // A script can assign anything to these names. A value is an instance of nothing that
         // is not an object, and the engine fails when it is asked
         if (JsValueGetNormTag(constructor) != JS_TAG_OBJECT) {
