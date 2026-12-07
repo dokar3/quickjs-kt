@@ -330,6 +330,11 @@ actual class QuickJs private constructor(
                 preloadedClasses,
                 moduleLoader != null,
             )
+            // Give the runtime the default that maxStackSize states. Until the property is
+            // assigned the engine would otherwise keep its own limit of 1 MB, which is the whole
+            // stack of a thread created with defaults: deep recursion then overflows the real
+            // stack and ends the process instead of raising an error.
+            setMaxStackSize(runtime, globals, maxStackSize)
         } catch (error: Throwable) {
             close()
             throw error

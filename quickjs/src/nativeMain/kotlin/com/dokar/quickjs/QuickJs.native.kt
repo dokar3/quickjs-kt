@@ -280,6 +280,12 @@ actual class QuickJs private constructor(
     }
 
     init {
+        // Give the runtime the default that maxStackSize states. Until the property is assigned
+        // the engine would otherwise keep its own limit of 1 MB, larger than the stack of a
+        // secondary thread on iOS: deep recursion then overflows the real stack and ends the
+        // process instead of raising an error.
+        JS_UpdateStackTop(runtime)
+        JS_SetMaxStackSize(runtime, maxStackSize.toULong())
         interruptState = qjs_interrupt_install(runtime)
         val trackerState = installPromiseRejectionHandler(ref, runtime)
         if (trackerState == null) {
