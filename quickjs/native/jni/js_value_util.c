@@ -4,13 +4,16 @@
 #include "js_value_util.h"
 #include "log_util.h"
 
+/** The most elements js_array_join() joins. A stack trace has fewer; a script can make more. */
+#define JS_ARRAY_JOIN_MAX_ELEMENTS 4096
+
 char *js_array_join(JSContext *context, JSValue array, const char *separator) {
     if (!JS_IsArray(context, array) || separator == NULL) {
         return NULL;
     }
 
     JSValue js_len = JS_GetPropertyStr(context, array, "length");
-    int64_t length;
+    int64_t length = 0;
     JS_ToInt64(context, &length, js_len);
     JS_FreeValue(context, js_len);
 
@@ -18,47 +21,48 @@ char *js_array_join(JSContext *context, JSValue array, const char *separator) {
         fprintf(stderr, "Failed to get array length\n");
         return NULL;
     }
+    if (length > JS_ARRAY_JOIN_MAX_ELEMENTS) {
+        length = JS_ARRAY_JOIN_MAX_ELEMENTS;
+    }
 
     if (length == 0) {
         char *str = malloc(1);
-        str[0] = '\0';
+        if (str != NULL) {
+            str[0] = '\0';
+        }
         return str;
     }
 
-    char **parts = malloc(sizeof(char *) * length);
+    char **parts = calloc((size_t) length, sizeof(char *));
     if (parts == NULL) {
-        fprintf(stderr, "Memory allocation failed\n");
         return NULL;
     }
 
     size_t separator_len = strlen(separator);
     size_t total_len = 0;
+    int failed = 0;
 
-    for (int i = 0; i < length; i++) {
-        JSValue element = JS_GetPropertyUint32(context, array, i);
+    for (int64_t i = 0; i < length; i++) {
+        JSValue element = JS_GetPropertyUint32(context, array, (uint32_t) i);
         size_t len = 0;
         const char *line = JS_ToCStringLen(context, &len, element);
         if (line == NULL) {
+            // An element that has no text, a Symbol for instance. The engine has raised an
+            // error for it, which is dropped: the element is joined as an empty line
             JS_FreeValue(context, JS_GetException(context));
             len = 0;
         }
         parts[i] = malloc(len + 1);
-        if (parts[i] == NULL) {
+        if (parts[i] != NULL) {
             if (line != NULL) {
-                JS_FreeCString(context, line);
+                memcpy(parts[i], line, len);
             }
-            JS_FreeValue(context, element);
-            for (int j = 0; j < i; j++) {
-                free(parts[j]);
-            }
-            free(parts);
-            return NULL;
+            parts[i][len] = '\0';
+        } else {
+            failed = 1;
         }
         if (line != NULL) {
-            memcpy(parts[i], line, len + 1);
             JS_FreeCString(context, line);
-        } else {
-            parts[i][0] = '\0';
         }
         JS_FreeValue(context, element);
         total_len += len;
@@ -67,29 +71,30 @@ char *js_array_join(JSContext *context, JSValue array, const char *separator) {
         }
     }
 
-    char *result = (char *) malloc(total_len + 1);
-    if (result == NULL) {
-        fprintf(stderr, "Memory allocation failed\n");
-        for (int i = 0; i < length; ++i) {
-            free(parts[i]);
+    char *result = failed ? NULL : (char *) malloc(total_len + 1);
+    if (result != NULL) {
+        size_t position = 0;
+        for (int64_t i = 0; i < length; ++i) {
+            // A line ends at its first zero character, as it did before
+            size_t part_len = strlen(parts[i]);
+            memcpy(result + position, parts[i], part_len);
+            position += part_len;
+            if (i != length - 1) {
+                memcpy(result + position, separator, separator_len);
+                position += separator_len;
+            }
         }
-        free(parts);
-        return NULL;
+        result[position] = '\0';
+    } else {
+        fprintf(stderr, "Memory allocation failed\n");
     }
 
-    size_t position = 0;
-    for (int i = 0; i < length; ++i) {
-        strcpy(result + position, parts[i]);
-        position += strlen(parts[i]);
-        if (i != length - 1) {
-            strcpy(result + position, separator);
-            position += separator_len;
-        }
+    for (int64_t i = 0; i < length; ++i) {
         free(parts[i]);
     }
+    // The list of the parts itself: it was never freed, 8 bytes for every line of every
+    // stack trace that was joined
     free(parts);
-
-    result[position] = '\0';
 
     return result;
 }
