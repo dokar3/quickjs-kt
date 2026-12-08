@@ -87,6 +87,12 @@ android {
 
     defaultConfig {
         minSdk = libs.versions.android.minSdk.get().toInt()
+
+        // The lowest compileSdk an app may use. Without this the Android Gradle plugin
+        // writes the library's own compileSdk and checkAarMetadata rejects older apps.
+        aarMetadata {
+            minCompileSdk = libs.versions.android.minSdk.get().toInt()
+        }
         multiDexEnabled = true
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
