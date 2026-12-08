@@ -7,7 +7,7 @@
 /**
  * Convert java JsValue to QuickJS JsValue.
  */
-JSValue jobject_to_js_value(JNIEnv *env, JSContext *context, jobject visited_set, jobject value);
+JSValue jobject_to_js_value(JNIEnv *env, JSContext *context, jobject value);
 
 /**
  * Convert a Java throwable to a JavaScript Error.

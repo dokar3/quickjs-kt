@@ -43,7 +43,7 @@ JSValue jni_invoke_getter(JSContext *context, jobject call_host, int64_t object_
     if (result == NULL) {
         return JS_NULL;
     }
-    JSValue js_result = jobject_to_js_value(env, context, NULL, result);
+    JSValue js_result = jobject_to_js_value(env, context, result);
     (*env)->DeleteLocalRef(env, result);
     return js_result;
 }
@@ -127,7 +127,7 @@ JSValue jni_invoke_function(JSContext *context, jobject call_host, int64_t objec
         (*env)->DeleteLocalRef(env, exception);
         return js_exception;
     }
-    JSValue js_result = jobject_to_js_value(env, context, NULL, result);
+    JSValue js_result = jobject_to_js_value(env, context, result);
     (*env)->DeleteLocalRef(env, result);
     return js_result;
 }

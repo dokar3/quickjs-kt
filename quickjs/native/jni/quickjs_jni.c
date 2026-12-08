@@ -1038,14 +1038,14 @@ Java_com_dokar_quickjs_QuickJs_invokeJsFunction(JNIEnv *env,
         return;
     }
 
-    update_stack_top(JS_GetRuntime(context));
+    update_stack_top(globals, JS_GetRuntime(context));
 
     // Map args
     int argc = args != NULL ? (*env)->GetArrayLength(env, args) : 0;
     JSValue argv[argc];
     for (int i = 0; i < argc; ++i) {
         jobject element = (*env)->GetObjectArrayElement(env, args, i);
-        JSValue item = jobject_to_js_value(env, context, NULL, element);
+        JSValue item = jobject_to_js_value(env, context, element);
         if (JS_IsException(item)) {
             // Mapping has failed, cleanup and return
             for (int j = 0; j < i; ++j) {

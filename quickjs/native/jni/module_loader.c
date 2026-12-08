@@ -21,7 +21,7 @@ static int forward_java_exception(JNIEnv *env,
         return 0;
     }
 
-    JSValue js_error = jobject_to_js_value(env, context, NULL, exception);
+    JSValue js_error = jobject_to_js_value(env, context, exception);
     (*env)->DeleteLocalRef(env, exception);
     if (JS_IsException(js_error)) {
         return 1;
