@@ -47,8 +47,8 @@ internal fun safeCastToLongOrThrow(value: Double): Long {
     if (value != floor(value)) {
         qjsError("Cannot cast Double($value) to Long: not a whole number.")
     }
-    // 2 ** 63: the first number that is too large for a Long
-    if (value < -9.223372036854775807E18 || value >= 9.223372036854775807E18) {
+    // Long.MAX_VALUE.toDouble() is 2 ** 63, the first number that is too large for a Long
+    if (value < Long.MIN_VALUE.toDouble() || value >= Long.MAX_VALUE.toDouble()) {
         qjsError("Cannot cast Double($value) to Long: value out of range.")
     }
     return value.toLong()
