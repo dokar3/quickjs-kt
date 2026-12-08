@@ -91,6 +91,22 @@ private const val MESSAGE_KEPT = 200
 /** How deep lists, sets, maps, objects and arrays may be nested in a value for a script. */
 private const val MAX_CONTAINER_DEPTH = 128
 
+/**
+ * Sets a property of an error that is being made. Takes the value. A value or a property the
+ * engine has no memory for is left out, and its error with it: the error being made is passed.
+ */
+@OptIn(ExperimentalForeignApi::class)
+private fun setOrLeaveOut(
+    context: CPointer<JSContext>,
+    error: CValue<QJSValue>,
+    name: String,
+    value: CValue<QJSValue>,
+) {
+    if (qjs_is_exception(value) == 1 || qjs_set_property_str(context, error, name, value) < 0) {
+        qjs_free_value(context, qjs_get_exception(context))
+    }
+}
+
 @OptIn(ExperimentalForeignApi::class, ExperimentalNativeApi::class)
 internal fun ktErrorToJsError(context: CPointer<JSContext>, error: Throwable): CValue<QJSValue> {
     val jsError = qjs_new_error(context)
@@ -101,8 +117,7 @@ internal fun ktErrorToJsError(context: CPointer<JSContext>, error: Throwable): C
     // A class without a name of its own, an anonymous object or a class declared inside a
     // function, has no qualified name on Kotlin/Native
     val className = error::class.qualifiedName ?: error::class.simpleName ?: "Error"
-    val name = qjs_new_string(context, className.cstr)
-    qjs_set_property_str(context, jsError, "name", name)
+    setOrLeaveOut(context, jsError, "name", qjs_new_string(context, className.cstr))
 
     val ktMessage = error.message
     if (ktMessage != null) {
@@ -118,11 +133,7 @@ internal fun ktErrorToJsError(context: CPointer<JSContext>, error: Throwable): C
                         "did not fit in the memory of the runtime)",
             )
         }
-        if (qjs_is_exception(message) == 1) {
-            qjs_free_value(context, qjs_get_exception(context))
-        } else {
-            qjs_set_property_str(context, jsError, "message", message)
-        }
+        setOrLeaveOut(context, jsError, "message", message)
     }
 
     val ktStack = error.getStackTrace()

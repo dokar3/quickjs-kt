@@ -555,6 +555,16 @@ static void set_js_error_stack(JNIEnv *env, JSContext *context, JSValue error,
 /** How much of a message is kept when all of it does not fit in the memory of the runtime. */
 #define MESSAGE_KEPT 200
 
+/**
+ * Sets a property of an error that is being made. Takes the value. A value or a property the
+ * engine has no memory for is left out, and its error with it: the error being made is passed.
+ */
+static void set_or_leave_out(JSContext *context, JSValue error, const char *name, JSValue value) {
+    if (JS_IsException(value) || JS_SetPropertyStr(context, error, name, value) < 0) {
+        JS_FreeValue(context, JS_GetException(context));
+    }
+}
+
 JSValue java_throwable_to_js_error(JNIEnv *env, JSContext *context, jthrowable throwable) {
     JSValue error = JS_NewError(context);
     if (JS_IsException(error)) {
@@ -570,8 +580,7 @@ JSValue java_throwable_to_js_error(JNIEnv *env, JSContext *context, jthrowable t
                                                             method_class_get_name(env));
     (*env)->DeleteLocalRef(env, exceptionClass);
     // Set error name
-    JSValue js_name = java_string_to_js_string(env, context, j_cls_name);
-    JS_SetPropertyStr(context, error, "name", js_name);
+    set_or_leave_out(context, error, "name", java_string_to_js_string(env, context, j_cls_name));
     (*env)->DeleteLocalRef(env, j_cls_name);
 
     // Get message
@@ -602,16 +611,11 @@ JSValue java_throwable_to_js_error(JNIEnv *env, JSContext *context, jthrowable t
                 js_message = JS_NewStringLen(context, shortened, kept + (size_t) note);
             }
             jni_utf8_string_release(&utf8);
-            if (JS_IsException(js_message)) {
-                JS_FreeValue(context, JS_GetException(context));
-            } else {
-                JS_SetPropertyStr(context, error, "message", js_message);
-            }
+            set_or_leave_out(context, error, "message", js_message);
         }
         (*env)->DeleteLocalRef(env, j_message);
     } else {
-        JSValue js_message = JS_NewString(context, "");
-        JS_SetPropertyStr(context, error, "message", js_message);
+        set_or_leave_out(context, error, "message", JS_NewString(context, ""));
     }
 
     // Set stack trace as a newline-joined string (Error.prototype.stack requires a string)
