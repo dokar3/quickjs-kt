@@ -8,14 +8,7 @@ import kotlin.test.Test
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
-/**
- * `maxStackSize` says it defaults to 256 KB. A runtime whose limit was never assigned must
- * therefore behave as one whose limit was assigned 256 KB.
- *
- * Before the default was applied at creation, such a runtime ran with the engine's own limit of
- * 1 MB: these tests then end the process on a thread with a 1 MB stack (the stack overflows before
- * the engine notices), and fail on a larger thread (the script gets four times as deep).
- */
+/** A runtime whose `maxStackSize` is never assigned has the documented default of 256 KB. */
 class DefaultStackLimitTest {
     /** How deep a script can recurse before the engine stops it. */
     private val depthScript = """
@@ -50,9 +43,8 @@ class DefaultStackLimitTest {
     }
 
     /**
-     * The depths of two runs differ by a frame or two; a different limit differs by a factor of
-     * four. A debug build of the native library reaches only about a dozen frames in 256 KB, an
-     * optimised one some hundreds, so the allowance is two frames or a tenth, whichever is larger.
+     * Two runs differ by a frame or two, and a debug build reaches only about a dozen frames in
+     * 256 KB: the allowance is two frames or a tenth, whichever is larger.
      */
     private fun assertSameDepth(expected: Int, actual: Int, what: String) {
         assertTrue(expected >= 5, "the reference depth is only $expected")

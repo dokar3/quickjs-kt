@@ -2,6 +2,7 @@ package com.dokar.quickjs.test
 
 import com.dokar.quickjs.ModuleContent
 import com.dokar.quickjs.QuickJsException
+import com.dokar.quickjs.binding.asyncFunction
 import com.dokar.quickjs.binding.define
 import com.dokar.quickjs.binding.function
 import com.dokar.quickjs.binding.toJsObject
@@ -114,5 +115,85 @@ class UnicodeStringTest {
         assertEquals(unicodeText, result)
         assertEquals(listOf(moduleName), loaded)
         assertEquals(listOf(moduleName), compiled)
+    }
+
+    /** Texts that are not valid UTF-8 or end early as a C string: every 16-bit unit must cross. */
+    private val unitTexts = listOf(
+        "a\uD83Db",
+        "\uDE00b",
+        "a\uD83D",
+        "\uDE00",
+        // A whole pair, alone and before an unpaired surrogate
+        "a😀b",
+        "😀\uD83D",
+        // Beside characters of two and of three bytes, and beside a zero character
+        "é€\uD83Dé€",
+        "a\u0000\uDE00",
+        // At the end of a long text
+        "é€😀x".repeat(100) + "\uD83D",
+        // U+FFFD itself
+        "a�b",
+        "�\uDE00",
+        // A zero character, and every code up to 255
+        "before\u0000after",
+        CharArray(256) { it.toChar() }.concatToString(),
+    )
+
+    private fun codes(text: String) = text.map { it.code }.joinToString(",")
+
+    /** JavaScript that makes [text] from the codes of its units. */
+    private fun made(text: String) = "String.fromCharCode(${codes(text)})"
+
+    /** JavaScript that gives the codes of the units of the string that [expression] is. */
+    private fun codesOf(expression: String) =
+        "($expression).split('').map(unit => unit.charCodeAt(0)).join(',')"
+
+    @Test
+    fun evaluationResultKeepsUnpairedSurrogatesAndZeroCharacters() = runTest {
+        quickJs {
+            for (text in unitTexts) {
+                assertEquals(codes(text), codes(evaluate<String>(made(text))))
+            }
+        }
+    }
+
+    @Test
+    fun functionArgumentKeepsUnpairedSurrogatesAndZeroCharacters() = runTest {
+        quickJs {
+            var taken: Any? = null
+            function("take") { taken = it[0] }
+
+            for (text in unitTexts) {
+                evaluate<Any?>("take(${made(text)})")
+                assertEquals(codes(text), codes(taken as String))
+            }
+        }
+    }
+
+    @Test
+    fun functionResultKeepsUnpairedSurrogatesAndZeroCharacters() = runTest {
+        quickJs {
+            function("give") { unitTexts[(it[0] as Number).toInt()] }
+
+            for ((index, text) in unitTexts.withIndex()) {
+                assertEquals(codes(text), evaluate<String>(codesOf("give($index)")))
+            }
+        }
+    }
+
+    @Test
+    fun asyncFunctionKeepsUnpairedSurrogatesAndZeroCharacters() = runTest {
+        quickJs {
+            var taken: Any? = null
+            asyncFunction("echo") {
+                taken = it[0]
+                it[0]
+            }
+
+            for (text in unitTexts) {
+                assertEquals(codes(text), evaluate<String>(codesOf("await echo(${made(text)})")))
+                assertEquals(codes(text), codes(taken as String))
+            }
+        }
     }
 }

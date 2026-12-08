@@ -11,11 +11,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
-/**
- * An error that comes out of a script becomes an instance of the Java class its name gives, so
- * that an exception a host function threw arrives as what it was. The name is text the script
- * chooses, so only classes of errors may be created from it.
- */
+/** The name of a script's error picks the Java class it arrives as: only classes of errors. */
 class ErrorNameJvmTest {
     @Test
     fun errorNamedAfterAClassThatIsNoErrorDoesNotCreateThatClass() = runTest {

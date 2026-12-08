@@ -9,13 +9,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * A function binding may throw an exception of a class that has no name of its own: an anonymous
- * object, or a class declared inside a function. The script must get it as an error like any
- * other.
- *
- * On Kotlin/Native such a class has no qualified name, and the binding insisted on one. A plain
- * function then failed with a NullPointerException instead of the error, and an async function
- * never settled its promise: the evaluation waited for ever, and so did every later one.
+ * Function bindings that throw an exception of a class without a qualified name on Kotlin/Native:
+ * an anonymous object, or a class declared inside a function.
  */
 class ExceptionOfAClassWithoutANameTest {
     @Test

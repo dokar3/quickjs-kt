@@ -40,9 +40,8 @@ private val freedRuntimes = AtomicInt(0)
 )
 class NativeCloseFreesRuntimeTest {
     /**
-     * close() frees the context and the runtime, but the engine keeps both allocated for as long as
-     * one value of the runtime is still referenced. A result that neither the evaluation nor
-     * close() frees is such a value, and nothing shows it: the memory of the runtime just stays.
+     * The engine keeps a closed runtime allocated for as long as one of its values is referenced:
+     * a result that neither the evaluation nor close() frees is such a value.
      */
     @Test
     fun closeAsAnEvaluationEndsFreesTheRuntime() = runTest {
@@ -70,9 +69,8 @@ class NativeCloseFreesRuntimeTest {
                             if (!quickJs.isClosed) throw e
                         }
                     }
-                    // The engine is taken again and again, so that an evaluation that ends often
-                    // has to wait for it. That gives close() the time to come in after the
-                    // evaluation has ended and before it has cleaned up.
+                    // The engine is taken again and again, so that close() can come in after an
+                    // evaluation has ended and before it has cleaned up
                     val holding = launch(holder) {
                         try {
                             // Not for ever: when an evaluation fails, the runtime is not closed,

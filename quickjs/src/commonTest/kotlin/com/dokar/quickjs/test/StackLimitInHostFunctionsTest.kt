@@ -9,15 +9,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-/**
- * The stack limit of a runtime must hold whatever the function bindings do that a script calls.
- *
- * It did not hold when a function binding used the runtime itself: memoryUsage, gc() and the limit
- * setters each told the engine to count the stack from where it was at that moment, which was
- * inside the script that had called the binding. A recursion that called such a binding at every
- * level never reached its limit; what stopped it was the end of the thread's stack, and with it
- * the process.
- */
+/** The stack limit holds when a function binding uses the runtime: memoryUsage, gc(), a limit. */
 class StackLimitInHostFunctionsTest {
     @Test
     fun readingMemoryUsageInAFunctionBindingKeepsTheLimit() = sameDepthWith("usage") { memoryUsage.mallocSize }
@@ -31,9 +23,8 @@ class StackLimitInHostFunctionsTest {
     }
 
     /**
-     * Finds how deep a recursion gets that calls a function binding at every level, once with a
-     * binding that leaves the runtime alone and once with one that does [useRuntime]. The limit is
-     * the same, so the depth must be.
+     * A recursion that calls a function binding at every level gets as deep with a binding that
+     * does [useRuntime] as with one that leaves the runtime alone.
      */
     private fun sameDepthWith(name: String, useRuntime: QuickJs.() -> Unit) = runTest {
         quickJs {

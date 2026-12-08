@@ -13,13 +13,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFails
 import kotlin.test.assertTrue
 
-/**
- * An evaluation that a host function makes on the runtime that called it belongs to the
- * evaluation that called the host function: its time limit and its cancellation are what stop it.
- * When that evaluation has ended, its host functions are cancelled. One that takes no notice and
- * evaluates all the same used to be let in: its script ran with no time limit and with nothing to
- * cancel it, and held the runtime against the next evaluation, which then failed in its place.
- */
+/** A host function that evaluates on its runtime after the evaluation that called it has ended. */
 class EvaluationAfterItsRequestEndedTest {
     @Test
     fun evaluationOfAHostFunctionIsRefusedOnceItsRequestHasEnded() = runTest {

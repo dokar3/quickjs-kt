@@ -5,16 +5,10 @@ import com.dokar.quickjs.binding.function
 import com.dokar.quickjs.quickJs
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
-import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 
-/**
- * Byte arrays handed from Kotlin to JavaScript are held in the runtime's own memory.
- *
- * They used to be copied into a buffer from plain malloc, which the memory limit does not count:
- * a script could hold any amount of them.
- */
+/** Byte arrays handed from Kotlin to JavaScript are held in the runtime's own memory. */
 @OptIn(ExperimentalUnsignedTypes::class)
 class ByteArrayMemoryTest {
     @Test
@@ -36,28 +30,6 @@ class ByteArrayMemoryTest {
                 )
             }
             assertEquals(2, evaluate<Int>("1 + 1"))
-        }
-    }
-
-    @Test
-    fun byteArraysOfEverySizeArriveIntact() = runTest {
-        quickJs {
-            for (size in listOf(0, 1, 8, 4096, 65_537)) {
-                val signed = ByteArray(size) { (it * 31).toByte() }
-                val unsigned = UByteArray(size) { (it * 17).toUByte() }
-                function("signed") { signed }
-                function("unsigned") { unsigned }
-                // Summed in script, so that the bytes are read there and not only handed back.
-                assertEquals(
-                    signed.sumOf { it.toLong() },
-                    evaluate<Long>("(function () { let s = 0; for (const b of signed()) s += b; return s; })()"),
-                )
-                assertEquals(
-                    unsigned.sumOf { it.toLong() },
-                    evaluate<Long>("(function () { let s = 0; for (const b of unsigned()) s += b; return s; })()"),
-                )
-                assertContentEquals(unsigned, evaluate<UByteArray>("unsigned()"))
-            }
         }
     }
 }

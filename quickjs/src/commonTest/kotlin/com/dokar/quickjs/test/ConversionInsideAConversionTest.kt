@@ -9,10 +9,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFails
 
 /**
- * A value is refused when it contains itself, which is found by keeping the objects whose
- * conversion is under way. Reading a property may run a getter, and a getter may call a host
- * function: its arguments are converted while the first conversion is still under way. They are
- * a value of their own. An object of the first value that is among them does not contain itself.
+ * A value converted while another conversion is under way (a getter or a replaced constructor
+ * calls a host function) is a value of its own: an object of the outer one may be in it.
  */
 class ConversionInsideAConversionTest {
     @Test
@@ -49,8 +47,7 @@ class ConversionInsideAConversionTest {
     fun hostFunctionCalledByAReplacedConstructorMayReturnAPartOfTheOuterValue() = runTest {
         quickJs {
             // A Map from Kotlin is made by calling the global Map, which this script replaces
-            // with a function that calls a host function. Its answer holds the map that is
-            // being converted: a value of its own, in which that map does not contain itself
+            // with a function whose host function returns the map that is being converted
             val map = mapOf("k" to 1)
             function("outer") { map }
             function("inner") { listOf(map) }

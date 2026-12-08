@@ -31,16 +31,8 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 
 /**
- * An async function of one runtime may evaluate a script on another runtime, and both may share
- * one thread. That evaluation is an evaluation of its own: cancelling the caller stops it and its
- * async functions, its time limit applies, and its unhandled rejections are its own failures.
- *
- * It used to be taken for a nested evaluation of the first runtime, because the mark that an
- * evaluation leaves in the coroutine context was not asked which runtime it belongs to. None of
- * the above held then.
- *
- * An evaluation of its own waits for the one that is under way on its runtime. Where that one is
- * waiting for it in turn, it runs as a part of that one instead: no evaluation waits for itself.
+ * An async function of one runtime that evaluates on another runtime of the same thread: an
+ * evaluation of its own, with its own cancellation, time limit and unhandled rejections.
  */
 @OptIn(DelicateCoroutinesApi::class, ExperimentalCoroutinesApi::class)
 class EvaluationNestedInAnotherRuntimeTest {
@@ -235,9 +227,8 @@ class EvaluationNestedInAnotherRuntimeTest {
     }
 
     /**
-     * Runs [block] with two runtimes whose scripts and async functions all run on one thread,
-     * which is how an application that keeps a second runtime for requests made by its host
-     * functions uses them. The test itself waits on other threads and in real time.
+     * Runs [block] with two runtimes whose scripts and async functions all run on one thread.
+     * The test itself waits on other threads and in real time.
      */
     private fun onOneThread(
         block: suspend (thread: CoroutineDispatcher, outer: QuickJs, inner: QuickJs) -> Unit,
@@ -249,9 +240,8 @@ class EvaluationNestedInAnotherRuntimeTest {
             try {
                 block(thread, outer, inner)
             } finally {
-                // After a failure too, so that a test that failed leaves no runtime and no
-                // thread behind. Not without an end: a failure may have left the thread busy or
-                // stuck, and closing waits for it
+                // With a time limit: a failure may have left the thread busy or stuck, and
+                // closing waits for it
                 val closing = CoroutineScope(thread).launch {
                     inner.close()
                     outer.close()

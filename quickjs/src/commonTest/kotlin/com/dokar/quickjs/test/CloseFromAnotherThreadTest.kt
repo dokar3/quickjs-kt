@@ -20,17 +20,7 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 
-/**
- * close() may be called from any thread. Called from a thread other than the one that evaluates,
- * while evaluations that await an async function were under way, it used to leave both threads
- * spinning for ever in a few rounds of a hundred: close() did not return, or evaluate() did not
- * end, or both.
- *
- * What happened: a coroutine of the evaluation asked for the lock on the jobs with the suspending
- * `withLock` while close() held it, and was handed the lock when close() let go. Before it could
- * run again, the evaluating thread ran the completion handler of a cancelled async function, which
- * tries the same lock in a loop and so never gave the thread back.
- */
+/** close() from another thread while evaluations that await an async function are under way. */
 @OptIn(DelicateCoroutinesApi::class, ExperimentalCoroutinesApi::class)
 class CloseFromAnotherThreadTest {
     @Test
@@ -42,9 +32,8 @@ class CloseFromAnotherThreadTest {
             var stuck: String? = null
             for (round in 0 until ROUNDS) {
                 val quickJs = withContext(evaluatingThread) { QuickJs.create(evaluatingThread) }
-                // close() is not started before an evaluation is under way and has got as far as
-                // its async function: a round in which the runtime is closed before anything
-                // runs on it shows nothing
+                // close() waits for an evaluation to get as far as its async function: a round
+                // in which the runtime is closed before anything runs on it shows nothing
                 val begun = CompletableDeferred<Unit>()
                 quickJs.asyncFunction("host") {
                     begun.complete(Unit)
@@ -107,7 +96,6 @@ class CloseFromAnotherThreadTest {
     }
 
     private companion object {
-        /** For the whole test. Generous: Kotlin/Native runs these tests as a debug binary. */
         val TIME_LIMIT = 10.minutes
 
         /** For one round, so that a round that is stuck fails the test instead of hanging the build. */

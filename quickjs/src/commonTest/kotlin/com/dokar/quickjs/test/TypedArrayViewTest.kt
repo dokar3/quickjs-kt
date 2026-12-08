@@ -6,11 +6,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 
-/**
- * A typed array can show a part of a buffer: subarray() makes one, and so does a typed array that
- * is laid over a buffer with an offset and a length. Such an array must arrive in Kotlin as the
- * bytes it shows, and not as the whole buffer behind it.
- */
+/** A typed array that shows a part of a buffer arrives in Kotlin as that part only. */
 @OptIn(ExperimentalUnsignedTypes::class)
 class TypedArrayViewTest {
     @Test
@@ -32,7 +28,7 @@ class TypedArrayViewTest {
                 ubyteArrayOf(),
                 evaluate<UByteArray>("new Uint8Array([1, 2]).subarray(2)"),
             )
-            // The whole of a buffer, as before
+            // The whole of a buffer
             assertContentEquals(
                 ubyteArrayOf(1u, 2u, 255u),
                 evaluate<UByteArray>("new Uint8Array([1, 2, 255])"),

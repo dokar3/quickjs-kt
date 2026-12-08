@@ -12,9 +12,8 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 /**
- * Values that one line of script can build and that have no end, or that claim a size they do not
- * have. Handing one to Kotlin must end with an error and leave the runtime usable. It must not
- * end the process, keep the thread for hours or give a part of the value without saying so.
+ * Values that have no end or claim a size they do not have: handing one over ends with an error
+ * and leaves the runtime usable.
  */
 class ValueLimitsTest {
     @Test
@@ -143,10 +142,8 @@ class ValueLimitsTest {
                 }
                 assertEquals(NOT_DEEP, levels, name)
 
-                // Too deep: an error, and not the levels of the value that there was stack for.
-                // It is the limit of this conversion that ends it, or the stack the engine may
-                // use, whichever comes first: a level takes ten times the stack in a debug build
-                // of Kotlin/Native that it takes elsewhere.
+                // Too deep: ended by the limit of the conversion or by the stack limit of the
+                // engine, whichever comes first (a debug build takes far more stack for a level)
                 for (depth in listOf(150, 100_000)) {
                     val error = assertFailsWith<QuickJsException>("$name, $depth levels") {
                         evaluate<Any?>(nested(depth))
@@ -166,8 +163,7 @@ class ValueLimitsTest {
             // Stack for ten levels in every build
             maxStackSize = 2 * STACK_LIMIT
             // Whether there is stack left for an array is not asked of anything a script can
-            // replace. It was asked of the global Array from the ninth level on, and so this
-            // value was refused once Array was gone
+            // replace, such as the global Array
             val depth = 10
             var value = evaluate<Any?>(
                 "globalThis.Array = null; " + "[".repeat(depth) + "7" + "]".repeat(depth)
@@ -183,9 +179,8 @@ class ValueLimitsTest {
 
     @Test
     fun objectsArriveWhenTheScriptHasReplacedAKindOfObjectWithNothing() = runTest {
-        // An object is asked whether it is an instance of each of these, to be converted in the
-        // way of that kind. A script can assign anything to the names. Asked about null the
-        // engine fails, which was taken for not being able to tell, and the object was refused
+        // An object is asked whether it is an instance of each of these, and a script can
+        // assign anything to the names: the engine fails when it is asked about null
         for (kind in listOf("Uint8Array", "Int8Array", "Set", "Map")) {
             quickJs {
                 assertEquals(
@@ -206,9 +201,8 @@ class ValueLimitsTest {
     @Test
     fun conversionEndsWhenTheNameOfAKindOfObjectCannotBeRead() = runTest {
         quickJs {
-            // A script can give one of the names a getter that fails. The conversion of an object
-            // ends there, with that error, and no other name is read after it. Both converters
-            // read Uint8Array before Int8Array
+            // The conversion ends at the first name whose getter fails, and no other name is
+            // read after it. Both converters read Uint8Array before Int8Array
             evaluate<Any?>(
                 """
                 globalThis.read = [];
@@ -260,9 +254,8 @@ class ValueLimitsTest {
                 "taken"
             }
 
-            // With most of the stack used up by the script, the engine ends the walk through the
-            // Sets: it refuses to say what kind of object the next one is, or to call next() of
-            // its iterator. That must not be read as an empty object, or as the end of a Set.
+            // With most of the stack used up, the engine refuses to go on through the Sets. That
+            // must not be read as an empty object, or as the end of a Set
             val result = evaluate<String>(
                 """
                     let v = 7; for (let i = 0; i < 100; i++) v = new Set([v]);

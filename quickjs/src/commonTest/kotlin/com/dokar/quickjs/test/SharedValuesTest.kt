@@ -9,11 +9,7 @@ import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
 
-/**
- * A value that a host function hands to a script is refused when it contains itself. A value that
- * is merely used in two places does not, and neither does one that has the identity hash code of
- * another.
- */
+/** Values of host functions that use a container in several places, or that contain themselves. */
 class SharedValuesTest {
     @Test
     fun valueUsedTwiceInAnAnswerIsNotACircularReference() = runTest {
@@ -56,10 +52,13 @@ class SharedValuesTest {
     fun valueUsedInManyPlacesIsNotRefused() = runTest {
         quickJs {
             val shared = listOf(1, 2)
-            function("sameListManyTimes") { List(MANY) { shared } }
+            function("sameListManyTimes") { List(MANY_PLACES) { shared } }
 
-            assertEquals(MANY, evaluate<Int>("sameListManyTimes().length"))
-            assertEquals("[1,2]", evaluate<String>("JSON.stringify(sameListManyTimes()[${MANY - 1}])"))
+            assertEquals(MANY_PLACES, evaluate<Int>("sameListManyTimes().length"))
+            assertEquals(
+                "[1,2]",
+                evaluate<String>("JSON.stringify(sameListManyTimes()[${MANY_PLACES - 1}])"),
+            )
         }
     }
 
@@ -89,14 +88,26 @@ class SharedValuesTest {
                 outer.add(mapOf("back" to arrayOf(setOf(outer))))
                 outer
             }
+            function("throughAnObject") {
+                val inner = mutableListOf<Any?>()
+                val outer = mapOf("list" to inner).toJsObject()
+                inner.add(outer)
+                outer
+            }
 
             assertFails { evaluate<Any?>("throughAnother()") }
+                .also { assertContains(it.message!!, "circular reference") }
+            assertFails { evaluate<Any?>("throughAnObject()") }
                 .also { assertContains(it.message!!, "circular reference") }
             assertEquals(2, evaluate<Int>("1 + 1"))
         }
     }
 
     private companion object {
+        /** Enough lists for two of them to have the same identity hash code on a JVM. */
         const val MANY = 200_000
+
+        /** Far more uses than a value is allowed for each of its containers. */
+        const val MANY_PLACES = 1_000
     }
 }
