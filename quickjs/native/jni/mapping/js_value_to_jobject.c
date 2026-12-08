@@ -64,6 +64,12 @@ jthrowable js_error_to_java_error(JNIEnv *env, JSContext *context, JSValue error
                 java_error_cls = NULL;
                 (*env)->DeleteLocalRef(env, exception);
             }
+            // A script chooses the name: only a Throwable class may be created from it
+            if (java_error_cls != NULL &&
+                !(*env)->IsAssignableFrom(env, java_error_cls, cls_throwable(env))) {
+                (*env)->DeleteLocalRef(env, java_error_cls);
+                java_error_cls = NULL;
+            }
             free(maybe_cls_name);
         }
     }
