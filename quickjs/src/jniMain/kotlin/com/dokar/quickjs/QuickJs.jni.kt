@@ -697,7 +697,8 @@ actual class QuickJs private constructor(
                             activeEvaluateResults.remove(handle)
                         }
                         if (isRoot) {
-                            asyncJobs.filter { it.session === session && it.job.isActive }
+                            // Also one that is listed and not started yet
+                            asyncJobs.filter { it.session === session && !it.job.isCompleted }
                                 .map { it.job }
                         } else {
                             emptyList()
