@@ -280,6 +280,8 @@ actual class QuickJs private constructor(
     }
 
     init {
+        // Apply the maxStackSize default: the engine's own limit can exceed the thread's stack
+        JS_SetMaxStackSize(runtime, maxStackSize.toULong())
         interruptState = qjs_interrupt_install(runtime)
         val trackerState = installPromiseRejectionHandler(ref, runtime)
         if (trackerState == null) {
