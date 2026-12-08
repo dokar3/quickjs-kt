@@ -392,16 +392,26 @@ jobject object_to_java_js_object(JNIEnv *env, JSContext *context, JSValue value)
 }
 
 jobject js_int8array_to_java_byte_array(JNIEnv *env, JSContext *context, JSValue value) {
-    JSValue buffer = JS_GetPropertyStr(context, value, "buffer");
-    size_t size;
-    uint8_t *c_buffer = JS_GetArrayBuffer(context, &size, buffer);
-    if (c_buffer == NULL) {
+    // A typed array may show only a part of its buffer: from its offset, of its own length
+    size_t offset = 0;
+    size_t length = 0;
+    size_t size = 0;
+    uint8_t *c_buffer = NULL;
+    JSValue buffer = JS_GetTypedArrayBuffer(context, value, &offset, &length, NULL);
+    if (JS_IsException(buffer)) {
+        JS_FreeValue(context, JS_GetException(context));
+    } else {
+        c_buffer = JS_GetArrayBuffer(context, &size, buffer);
+    }
+    if (c_buffer == NULL || offset > size || length > size - offset) {
         JS_FreeValue(context, buffer);
         jni_throw_qjs_exception(env, "Cannot read array buffer.");
         return NULL;
     }
-    jbyteArray array = (*env)->NewByteArray(env, size);
-    (*env)->SetByteArrayRegion(env, array, 0, size, (jbyte *) c_buffer);
+    jbyteArray array = (*env)->NewByteArray(env, (jsize) length);
+    if (array != NULL) {
+        (*env)->SetByteArrayRegion(env, array, 0, (jsize) length, (jbyte *) (c_buffer + offset));
+    }
     JS_FreeValue(context, buffer);
     return array;
 }
