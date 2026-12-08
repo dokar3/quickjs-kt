@@ -260,10 +260,15 @@ static int is_instance(JSContext *context, JSValue global_this, JSValue value,
 }
 
 jobjectArray to_java_list(JNIEnv *env, JSContext *context, JSValue value) {
-    uint32_t len, i;
+    uint32_t len = 0, i;
     JSValue js_arr_len = JS_GetPropertyStr(context, value, "length");
-    JS_ToUint32(context, &len, js_arr_len);
+    int no_length = JS_IsException(js_arr_len) || JS_ToUint32(context, &len, js_arr_len) < 0;
     JS_FreeValue(context, js_arr_len);
+    if (no_length) {
+        // A Proxy of an array can fail to give its length
+        fail_with_engine_error(env, context, "Cannot read the length of the array.");
+        return NULL;
+    }
     if (len > MAX_CONVERTED_ARRAY_LENGTH) {
         conversion_refused = 1;
         jni_throw_qjs_exception(env, "An array of %u elements is too large to be converted.", len);
@@ -280,6 +285,8 @@ jobjectArray to_java_list(JNIEnv *env, JSContext *context, JSValue value) {
     jmethodID array_list_constructor = method_array_list_init_with_capacity(env);
     jobject list = (*env)->NewObject(env, array_list_cls, array_list_constructor, (jint) len);
     if (list == NULL) {
+        // No memory for the list: an object must not take this for a property it can leave out
+        conversion_refused = 1;
         return NULL;
     }
     jmethodID list_add_method = method_list_add(env);

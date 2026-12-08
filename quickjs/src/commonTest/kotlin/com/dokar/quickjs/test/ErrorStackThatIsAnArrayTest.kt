@@ -72,6 +72,49 @@ class ErrorStackThatIsAnArrayTest {
     }
 
     @Test
+    fun stackOfLinesThatAreTooLongTogether() = runTest {
+        quickJs {
+            val failure = assertFailsWith<QuickJsException> {
+                evaluate<Any?>(
+                    """
+                    const long = 'x'.repeat(600000);
+                    const e = new Error('Marked');
+                    Object.defineProperty(e, 'stack', { value: ['first line', long, long, 'last line'] });
+                    throw e;
+                    """.trimIndent()
+                )
+            }
+
+            assertContains(failure.message.orEmpty(), "Marked")
+            val stack = failure.stackTraceToString()
+            assertContains(stack, "first line")
+            // The lines are copied outside the memory limit, so only the first megabyte is joined
+            assertFalse(stack.contains("last line"), "A stack of more than a megabyte was joined whole")
+            assertEquals(2, evaluate<Int>("1 + 1"))
+        }
+    }
+
+    @Test
+    fun stackThatCannotGiveItsLength() = runTest {
+        quickJs {
+            val failure = assertFailsWith<QuickJsException> {
+                evaluate<Any?>(
+                    """
+                    const e = new Error('Marked');
+                    const stack = new Proxy([], { get() { throw new Error('No length'); } });
+                    Object.defineProperty(e, 'stack', { value: stack });
+                    throw e;
+                    """.trimIndent()
+                )
+            }
+
+            assertContains(failure.message.orEmpty(), "Marked")
+            // The error of the Proxy is not left in the runtime
+            assertEquals(2, evaluate<Int>("1 + 1"))
+        }
+    }
+
+    @Test
     fun errorOfAFunctionBindingThatTheScriptDoesNotCatch() = runTest {
         quickJs {
             function("fail") { error("Failed in the binding") }

@@ -6,16 +6,31 @@
 
 /** The most elements js_array_join() joins. A stack trace has fewer; a script can make more. */
 #define JS_ARRAY_JOIN_MAX_ELEMENTS 4096
+/** The most bytes js_array_join() joins: they are copied outside the memory limit of the runtime. */
+#define JS_ARRAY_JOIN_MAX_BYTES (1024 * 1024)
 
 char *js_array_join(JSContext *context, JSValue array, const char *separator) {
-    if (!JS_IsArray(context, array) || separator == NULL) {
+    if (separator == NULL) {
+        return NULL;
+    }
+    int is_array = JS_IsArray(context, array);
+    if (is_array < 0) {
+        // A revoked Proxy. Its error is dropped, as the error of an element is below
+        JS_FreeValue(context, JS_GetException(context));
+    }
+    if (is_array <= 0) {
         return NULL;
     }
 
     JSValue js_len = JS_GetPropertyStr(context, array, "length");
     int64_t length = 0;
-    JS_ToInt64(context, &length, js_len);
+    int no_length = JS_IsException(js_len) || JS_ToInt64(context, &length, js_len) < 0;
     JS_FreeValue(context, js_len);
+    if (no_length) {
+        // A Proxy of an array can fail to give its length
+        JS_FreeValue(context, JS_GetException(context));
+        return NULL;
+    }
 
     if (length < 0) {
         fprintf(stderr, "Failed to get array length\n");
@@ -52,6 +67,15 @@ char *js_array_join(JSContext *context, JSValue array, const char *separator) {
             JS_FreeValue(context, JS_GetException(context));
             len = 0;
         }
+        if (total_len + len > JS_ARRAY_JOIN_MAX_BYTES) {
+            // This line and the lines after it are left out
+            if (line != NULL) {
+                JS_FreeCString(context, line);
+            }
+            JS_FreeValue(context, element);
+            length = i;
+            break;
+        }
         parts[i] = malloc(len + 1);
         if (parts[i] != NULL) {
             if (line != NULL) {
@@ -65,6 +89,9 @@ char *js_array_join(JSContext *context, JSValue array, const char *separator) {
             JS_FreeCString(context, line);
         }
         JS_FreeValue(context, element);
+        if (failed) {
+            break;
+        }
         total_len += len;
         if (i != length - 1) {
             total_len += separator_len;
@@ -256,6 +283,9 @@ void js_error_stack(JSContext *context, JSValue error, char **out) {
             }
             JS_FreeCString(context, str);
             *out = copy;
+        } else {
+            // A stack that has no text. Its error must not be taken for the error that is read
+            JS_FreeValue(context, JS_GetException(context));
         }
     }
     JS_FreeValue(context, stack);

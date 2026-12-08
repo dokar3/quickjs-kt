@@ -35,6 +35,27 @@ class ValueLimitsTest {
     }
 
     @Test
+    fun arrayThatCannotGiveItsLengthIsRefused() = runTest {
+        quickJs {
+            val error = assertFailsWith<QuickJsException> {
+                evaluate<Any?>(
+                    """
+                    new Proxy([], {
+                        get(target, key) {
+                            if (key === 'length') throw new Error('No length');
+                            return target[key];
+                        }
+                    })
+                    """.trimIndent()
+                )
+            }
+            assertContains(error.message!!, "No length")
+            // The error of the Proxy is not left in the runtime
+            assertEquals(2, evaluate<Int>("1 + 1"))
+        }
+    }
+
+    @Test
     fun arrayThatClaimsTooManyElementsIsRefusedAsAnArgument() = runTest {
         quickJs {
             var calls = 0
