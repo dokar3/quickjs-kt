@@ -8,15 +8,12 @@ import com.dokar.quickjs.binding.ObjectBinding
 import com.dokar.quickjs.bridge.ExecuteJobResult
 import com.dokar.quickjs.bridge.JsPromise
 import com.dokar.quickjs.bridge.compile
-import com.dokar.quickjs.bridge.countingHostCall
 import com.dokar.quickjs.bridge.defineFunction
 import com.dokar.quickjs.bridge.defineObject
 import com.dokar.quickjs.bridge.evaluate
 import com.dokar.quickjs.bridge.executePendingJob
-import com.dokar.quickjs.bridge.freeHostCallCounter
 import com.dokar.quickjs.bridge.invokeJsFunction
 import com.dokar.quickjs.bridge.ktMemoryUsage
-import com.dokar.quickjs.bridge.newHostCallCounter
 import com.dokar.quickjs.bridge.objectHandleToStableRef
 import com.dokar.quickjs.bridge.resolveModuleGraph
 import com.dokar.quickjs.bridge.installModuleLoader
@@ -161,11 +158,10 @@ actual class QuickJs private constructor(
 ) {
     private val moduleNormalizer = moduleLoader?.normalizer
 
-    private val runtime: CPointer<JSRuntime> = JS_NewRuntime()?.also { newHostCallCounter(it) }
+    private val runtime: CPointer<JSRuntime> = JS_NewRuntime()
         ?: qjsError("Failed to create js runtime.")
 
     private val context: CPointer<JSContext> = JS_NewContext(runtime) ?: run {
-        freeHostCallCounter(runtime)
         JS_FreeRuntime(runtime)
         qjsError("Failed to create js context.")
     }
@@ -197,6 +193,10 @@ actual class QuickJs private constructor(
     /** Suppresses parent notifications after a nested synchronous loader failure. */
     internal var moduleLoadFailureVersion = 0L
         private set
+
+    /** How many host functions are running, one inside the other. Changed under the JS lock. */
+    private var hostCallDepth = 0
+    private val insideHostCall: Boolean get() = hostCallDepth > 0
 
     /**
      * Only ever taken with `withLockSync`. A coroutine that waits for a [Mutex] with the suspending
@@ -242,7 +242,6 @@ actual class QuickJs private constructor(
             withJsLockSync {
                 ensureNotClosed()
                 field = value
-                updateStackTop(runtime)
                 JS_SetMemoryLimit(runtime, value.toULong())
             }
         }
@@ -252,7 +251,6 @@ actual class QuickJs private constructor(
             withJsLockSync {
                 ensureNotClosed()
                 field = value
-                updateStackTop(runtime)
                 JS_SetMaxStackSize(runtime, value.toULong())
             }
         }
@@ -260,7 +258,6 @@ actual class QuickJs private constructor(
     actual val memoryUsage: MemoryUsage
         get() = withJsLockSync {
             ensureNotClosed()
-            updateStackTop(runtime)
             runtime.ktMemoryUsage()
         }
 
@@ -278,7 +275,7 @@ actual class QuickJs private constructor(
     actual fun <T> withNativeContext(block: (QuickJsNativeContext) -> T): T {
         return withJsLockSync {
             ensureNotClosed()
-            updateStackTop(runtime)
+            updateStackTop(runtime, insideHostCall)
             block(
                 QuickJsNativeContext(
                     contextAddress = context.toLong(),
@@ -301,7 +298,6 @@ actual class QuickJs private constructor(
         // the engine would otherwise keep its own limit of 1 MB, larger than the stack of a
         // secondary thread on iOS: deep recursion then overflows the real stack and ends the
         // process instead of raising an error.
-        updateStackTop(runtime)
         JS_SetMaxStackSize(runtime, maxStackSize.toULong())
         interruptState = qjs_interrupt_install(runtime)
         val trackerState = installPromiseRejectionHandler(ref, runtime)
@@ -309,7 +305,6 @@ actual class QuickJs private constructor(
             JS_FreeContext(context)
             interruptState?.let { qjs_interrupt_free(runtime, it) }
             interruptState = null
-            freeHostCallCounter(runtime)
             JS_FreeRuntime(runtime)
             ref.dispose()
             qjsError("Failed to install promise rejection tracker.")
@@ -323,7 +318,6 @@ actual class QuickJs private constructor(
                 promiseRejectionTrackerState = null
                 interruptState?.let { qjs_interrupt_free(runtime, it) }
                 interruptState = null
-                freeHostCallCounter(runtime)
                 JS_FreeRuntime(runtime)
                 ref.dispose()
                 qjsError("Failed to install module loader.")
@@ -394,7 +388,7 @@ actual class QuickJs private constructor(
     actual fun addModule(name: String, code: String) {
         withJsLockSync {
             ensureNotClosed()
-            modules.add(context.compile(code = code, filename = name, asModule = true))
+            modules.add(context.compile(code = code, filename = name, asModule = true, insideHostCall))
         }
     }
 
@@ -413,7 +407,7 @@ actual class QuickJs private constructor(
     ): ByteArray {
         return withJsLockSync {
             ensureNotClosed()
-            return context.compile(code = code, filename = filename, asModule = asModule)
+            return context.compile(code = code, filename = filename, asModule = asModule, insideHostCall)
         }
     }
 
@@ -425,7 +419,7 @@ actual class QuickJs private constructor(
         val names = linkedSetOf<String>()
         resolvingModuleNames = names
         try {
-            names += graphContext.resolveModuleGraph(entryBytecode)
+            names += graphContext.resolveModuleGraph(entryBytecode, insideHostCall)
             names
         } finally {
             resolvingModuleNames = null
@@ -465,7 +459,7 @@ actual class QuickJs private constructor(
     @PublishedApi
     @Throws(QuickJsException::class, CancellationException::class)
     internal suspend fun evalInternal(bytecode: ByteArray): Any? = evalAndAwait {
-        context.evaluate(bytecode = bytecode)
+        context.evaluate(bytecode = bytecode, insideHostCall)
     }
 
     @PublishedApi
@@ -475,13 +469,12 @@ actual class QuickJs private constructor(
         filename: String,
         asModule: Boolean
     ): Any? = evalAndAwait {
-        context.evaluate(code = code, filename = filename, asModule = asModule)
+        context.evaluate(code = code, filename = filename, asModule = asModule, insideHostCall)
     }
 
     actual fun gc() {
         withJsLockSync {
             ensureNotClosed()
-            updateStackTop(runtime)
             JS_RunGC(runtime)
         }
     }
@@ -512,7 +505,7 @@ actual class QuickJs private constructor(
         signalRuntimeProgress()
         var nativeCleanupError: Throwable? = null
         jsMutex.withLockSync {
-            updateStackTop(runtime)
+            updateStackTop(runtime, insideHostCall)
             nativeCloseHandlers.asReversed().forEach { cleanup ->
                 try {
                     cleanup(
@@ -557,7 +550,6 @@ actual class QuickJs private constructor(
                 interruptState?.let { qjs_interrupt_free(runtime, it) }
                 interruptState = null
             }
-            freeHostCallCounter(runtime)
             JS_FreeRuntime(runtime)
         }
         modules.clear()
@@ -601,7 +593,7 @@ actual class QuickJs private constructor(
                     if (isClosed) return@withLock
                     if (isActive && !pollInterrupt()) {
                         withEvaluationSession(session) {
-                            context.invokeJsFunction(promiseFuncs.resolve, arrayOf(result))
+                            context.invokeJsFunction(promiseFuncs.resolve, arrayOf(result), insideHostCall)
                         }
                     }
                     releasePromiseFuncs(promiseFuncs)
@@ -664,7 +656,7 @@ actual class QuickJs private constructor(
      */
     private fun rejectAsyncCall(session: EvaluationSession, promiseFuncs: AsyncPromiseFuncs, error: Throwable) {
         try {
-            context.invokeJsFunction(promiseFuncs.reject, arrayOf(error))
+            context.invokeJsFunction(promiseFuncs.reject, arrayOf(error), insideHostCall)
         } catch (_: Throwable) {
             jobsMutex.withLockSync {
                 if (ASYNC_CALL_NOT_REJECTED !in session.unhandledRejections) {
@@ -904,7 +896,7 @@ actual class QuickJs private constructor(
             jsMutex.withLock {
                 ensureNotClosed()
                 ensureNotEnded(session)
-                updateStackTop(JS_GetRuntime(context))
+                updateStackTop(JS_GetRuntime(context), insideHostCall)
                 return withEvaluationSession(session) { promise.result(context) }
             }
         } finally {
@@ -989,7 +981,7 @@ actual class QuickJs private constructor(
                     var executedAny = false
                     // Not stopped by an unhandled rejection: one can be handled by a job still queued.
                     while (!pollInterrupt() && evaluation.exception == null) {
-                        val execResult = executePendingJob(runtime)
+                        val execResult = executePendingJob(runtime, insideHostCall)
                         if (execResult is ExecuteJobResult.Failure) {
                             throw execResult.error
                         }
@@ -1064,7 +1056,7 @@ actual class QuickJs private constructor(
         withEvaluationSession(session) {
             while (modules.isNotEmpty()) {
                 val module = modules.removeFirst()
-                context.evaluate(module).free(context)
+                context.evaluate(module, insideHostCall).free(context)
             }
         }
     }
@@ -1120,13 +1112,23 @@ actual class QuickJs private constructor(
         managedJsValues.addAll(value)
     }
 
+    /** Runs [block], a host function that a script has called, and counts it while it runs. */
+    private inline fun <T> countingHostCall(block: () -> T): T {
+        hostCallDepth++
+        try {
+            return block()
+        } finally {
+            hostCallDepth--
+        }
+    }
+
     internal fun onCallBindingGetter(
         parentHandle: Long,
         name: String,
     ): Any? = withBindingCallback(this) {
         ensureNotClosed()
         val binding = objectBindings[parentHandle] ?: qjsError("Parent not found.")
-        countingHostCall(runtime) { binding.getter(name) }
+        countingHostCall { binding.getter(name) }
     }
 
     internal fun onCallBindingSetter(
@@ -1136,7 +1138,7 @@ actual class QuickJs private constructor(
     ) = withBindingCallback(this) {
         ensureNotClosed()
         val binding = objectBindings[parentHandle] ?: qjsError("Parent not found.")
-        countingHostCall(runtime) { binding.setter(name, value) }
+        countingHostCall { binding.setter(name, value) }
     }
 
     internal fun onCallBindingFunction(
@@ -1145,7 +1147,7 @@ actual class QuickJs private constructor(
         args: Array<Any?>,
     ): Any? = withBindingCallback(this) {
         ensureNotClosed()
-        countingHostCall(runtime) {
+        countingHostCall {
             if (parentHandle == JsObjectHandle.globalThis.nativeHandle) {
                 val binding = globalFunctions[name] ?: qjsError("Global function '$name' not found.")
                 when (binding) {

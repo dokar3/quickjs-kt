@@ -46,14 +46,15 @@ private fun ByteArray.toBytecodeBuffer(): CValues<UByteVar> =
 internal fun CPointer<JSContext>.compile(
     code: String,
     filename: String,
-    asModule: Boolean
+    asModule: Boolean,
+    insideHostCall: Boolean,
 ): ByteArray {
     var evalFlags = JS_EVAL_FLAG_COMPILE_ONLY or JS_EVAL_FLAG_ASYNC
     if (asModule) {
         evalFlags = evalFlags or JS_EVAL_TYPE_MODULE
     }
     val cStr = code.cstr
-    updateStackTop(JS_GetRuntime(this))
+    updateStackTop(JS_GetRuntime(this), insideHostCall)
     val result = qjs_eval(
         ctx = this,
         input = cStr,
@@ -78,9 +79,12 @@ internal fun CPointer<JSContext>.compile(
  */
 @OptIn(ExperimentalForeignApi::class)
 @Throws(QuickJsException::class)
-internal fun CPointer<JSContext>.resolveModuleGraph(bytecode: ByteArray): String = memScoped {
+internal fun CPointer<JSContext>.resolveModuleGraph(
+    bytecode: ByteArray,
+    insideHostCall: Boolean,
+): String = memScoped {
     val buffer = bytecode.toBytecodeBuffer()
-    updateStackTop(JS_GetRuntime(this@resolveModuleGraph))
+    updateStackTop(JS_GetRuntime(this@resolveModuleGraph), insideHostCall)
     val entry = qjs_read_object(
         ctx = this@resolveModuleGraph,
         buf = buffer,
@@ -116,6 +120,7 @@ internal fun CPointer<JSContext>.evaluate(
     code: String,
     filename: String,
     asModule: Boolean,
+    insideHostCall: Boolean,
 ): JsPromise {
     val context = this@evaluate
     var evalFlags = JS_EVAL_FLAG_ASYNC
@@ -123,7 +128,7 @@ internal fun CPointer<JSContext>.evaluate(
         evalFlags = evalFlags or JS_EVAL_TYPE_MODULE
     }
     val cStr = code.cstr
-    updateStackTop(JS_GetRuntime(context))
+    updateStackTop(JS_GetRuntime(context), insideHostCall)
     val result = qjs_eval(
         ctx = this,
         input = cStr,
@@ -131,18 +136,19 @@ internal fun CPointer<JSContext>.evaluate(
         filename = filename.cstr,
         eval_flags = evalFlags,
     )
-    return handleEvalResult(context, result)
+    return handleEvalResult(context, result, insideHostCall)
 }
 
 @OptIn(ExperimentalForeignApi::class)
 @Throws(QuickJsException::class)
 internal fun CPointer<JSContext>.evaluate(
-    bytecode: ByteArray
+    bytecode: ByteArray,
+    insideHostCall: Boolean,
 ): JsPromise = memScoped {
     val context = this@evaluate
 
     val buffer = bytecode.toBytecodeBuffer()
-    updateStackTop(JS_GetRuntime(context))
+    updateStackTop(JS_GetRuntime(context), insideHostCall)
     val jsValue = qjs_read_object(
         ctx = context,
         buf = buffer,
@@ -165,16 +171,17 @@ internal fun CPointer<JSContext>.evaluate(
         ctx = context,
         fun_obj = jsValue,
     )
-    handleEvalResult(context, result)
+    handleEvalResult(context, result, insideHostCall)
 }
 
 @OptIn(ExperimentalForeignApi::class)
 private fun handleEvalResult(
     context: CPointer<JSContext>,
-    result: CValue<QJSValue>
+    result: CValue<QJSValue>,
+    insideHostCall: Boolean,
 ): JsPromise {
     try {
-        updateStackTop(JS_GetRuntime(context))
+        updateStackTop(JS_GetRuntime(context), insideHostCall)
         checkContextException(context)
         val ktValue = result.toKtValue(context)
         if (ktValue !is JsPromise) {

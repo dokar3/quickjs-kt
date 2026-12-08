@@ -27,10 +27,11 @@ import quickjs.qjs_get_exception
 internal fun CPointer<JSContext>.invokeJsFunction(
     func: CValue<QJSValue>,
     args: Array<Any?>,
+    insideHostCall: Boolean,
 ): Unit = memScoped {
     val context = this@invokeJsFunction
 
-    updateStackTop(JS_GetRuntime(context))
+    updateStackTop(JS_GetRuntime(context), insideHostCall)
 
     val jsArgs = Array(args.size) { JsNull() }
     for (i in jsArgs.indices) {

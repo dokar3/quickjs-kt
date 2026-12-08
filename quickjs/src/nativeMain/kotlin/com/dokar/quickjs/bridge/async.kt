@@ -136,8 +136,11 @@ private fun CValue<QJSValue>.unwrapIfWrapped(context: CPointer<JSContext>): CVal
 }
 
 @OptIn(ExperimentalForeignApi::class)
-internal fun executePendingJob(runtime: CPointer<JSRuntime>): ExecuteJobResult = memScoped {
-    updateStackTop(runtime)
+internal fun executePendingJob(
+    runtime: CPointer<JSRuntime>,
+    insideHostCall: Boolean,
+): ExecuteJobResult = memScoped {
+    updateStackTop(runtime, insideHostCall)
     val ctx = alloc<CPointerVar<JSContext>>()
     val ret = JS_ExecutePendingJob(runtime, ctx.ptr)
     if (ret < 0) {

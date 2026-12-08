@@ -144,9 +144,6 @@ expect class QuickJs {
      * The native context must not be retained or used after [block] returns.
      * The platform-specific [QuickJsNativeContext] exposes the pointer or
      * address representation needed by consumer native code.
-     *
-     * The opaque pointer of the runtime (`JS_SetRuntimeOpaque`) is used by this
-     * library and must not be replaced.
      */
     @ExperimentalQuickJsApi
     fun <T> withNativeContext(block: (QuickJsNativeContext) -> T): T
