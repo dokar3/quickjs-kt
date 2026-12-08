@@ -1,17 +1,8 @@
 package com.dokar.quickjs.bridge
 
 /*
- * Text between Kotlin and the engine.
- *
- * Both sides hold a text as UTF-16 units, and both allow a surrogate that stands alone: a high one
- * with no low one after it, or a low one with no high one before it. The engine takes and gives
- * text as UTF-8, and writes such a surrogate as the three bytes of its own code. Kotlin's own
- * UTF-8 conversions do not: they put U+FFFD in its place, or refuse the text when they are told
- * to. Here they are told to. A text they refuse is a text with such a surrogate, and only that
- * text is converted by the code of this file; every other text takes Kotlin's conversion and
- * nothing else. (Looking through every text for such a surrogate first is the other way to do
- * it. It took as long as the conversion itself: 8,000 characters each way went from 85 to 156
- * microseconds on a desktop.)
+ * Text between Kotlin and the engine. The engine writes a lone surrogate as the three bytes of
+ * its code; Kotlin's UTF-8 conversions refuse it, and only a text they refuse is converted here.
  */
 
 /** The bytes the engine takes for [text]. */
@@ -55,7 +46,7 @@ private fun encodeWithLoneSurrogates(text: String): ByteArray {
                 index++
             }
 
-            // Every other unit, a surrogate that stands alone among them
+            // Every other unit, a lone surrogate among them
             else -> {
                 bytes[size++] = (0xE0 or (unit shr 12)).toByte()
                 bytes[size++] = (0x80 or ((unit shr 6) and 0x3F)).toByte()
@@ -90,7 +81,7 @@ private fun decodeWithLoneSurrogates(bytes: ByteArray): String {
                 val code = ((first and 0x0F) shl 12) or
                         (continuation(bytes, index + 1) shl 6) or
                         continuation(bytes, index + 2)
-                // A surrogate that stands alone is a unit like any other
+                // A lone surrogate is a unit like any other
                 units[size++] = code.toChar()
                 index += 3
             }

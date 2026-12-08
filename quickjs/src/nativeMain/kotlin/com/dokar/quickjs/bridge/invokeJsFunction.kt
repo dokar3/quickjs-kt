@@ -18,11 +18,7 @@ import quickjs.qjs_call
 import quickjs.qjs_free_value
 import quickjs.qjs_get_exception
 
-/**
- * Calls [func] with [args].
- *
- * Throws if an argument cannot be passed to JavaScript, in which case [func] is not called.
- */
+/** Calls [func] with [args]. Throws without calling it if an argument cannot be converted. */
 @OptIn(ExperimentalForeignApi::class)
 internal fun CPointer<JSContext>.invokeJsFunction(
     func: CValue<QJSValue>,
@@ -39,8 +35,7 @@ internal fun CPointer<JSContext>.invokeJsFunction(
             jsArgs[i] = args[i].toJsValue(context)
             throwPendingException(context)
         } catch (e: Throwable) {
-            // What the conversion left in the context must not be taken for the error of
-            // whatever runs there next
+            // Drop what the conversion left pending: it would fail whatever runs there next
             qjs_free_value(context, qjs_get_exception(context))
             for (j in 0..i) {
                 qjs_free_value(context, jsArgs[j])
@@ -64,10 +59,7 @@ internal fun CPointer<JSContext>.invokeJsFunction(
     qjs_free_value(context, result)
 }
 
-/**
- * Throws the exception QuickJS left in [context], if any. Running out of memory leaves one
- * without a Kotlin exception, and it is a bare null when there is no memory for an error either.
- */
+/** Throws the exception QuickJS left in [context], if any. */
 @OptIn(ExperimentalForeignApi::class)
 private fun throwPendingException(context: CPointer<JSContext>) {
     if (JS_HasException(context) == 0) return
@@ -75,8 +67,8 @@ private fun throwPendingException(context: CPointer<JSContext>) {
 }
 
 /**
- * Takes the exception QuickJS left in [context] out of it, as a Kotlin exception. It is a bare
- * null when the engine had no memory for an error either.
+ * Takes the exception QuickJS left in [context] as a Kotlin exception. It is a bare null when
+ * the engine had no memory for an error either.
  */
 @OptIn(ExperimentalForeignApi::class)
 internal fun takePendingException(context: CPointer<JSContext>): Throwable {

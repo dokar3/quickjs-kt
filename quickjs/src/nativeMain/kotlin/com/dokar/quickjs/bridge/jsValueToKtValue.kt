@@ -75,16 +75,10 @@ import quickjs.qjs_to_int64
 import quickjs.qjs_value_is_nan
 import quickjs.qjs_write_object
 
-/**
- * The most elements of an array that are converted. An array can claim any length up to 4 billion
- * without holding anything (new Array(4294967295)).
- */
+/** The most elements of an array that are converted: an empty array can claim any length. */
 private const val MAX_CONVERTED_ARRAY_LENGTH = 16_777_216L
 
-/**
- * How deep values may be nested in each other when they are converted. Every level takes stack
- * of the thread: a few KB in an optimized build, about 20 KB in a debug build.
- */
+/** How deep converted values may be nested: every level takes stack of the thread. */
 private const val MAX_CONVERSION_DEPTH = 128
 
 /**
@@ -95,12 +89,7 @@ private const val MAX_CONVERSION_DEPTH = 128
 @ThreadLocal
 private val conversionPath = ArrayList<COpaquePointer?>()
 
-/**
- * Where in [conversionPath] the conversion under way begins. A conversion can begin inside
- * another one: reading a property may run a getter, and a getter may call a host function, whose
- * arguments are converted. What the outer conversion has on the path is not a part of the inner
- * value. The depth is counted over all of them, because the stack is used by all of them.
- */
+/** Where the conversion under way begins on the path: a getter can start one inside another. */
 @ThreadLocal
 private var conversionStart = 0
 
@@ -120,8 +109,7 @@ internal fun CValue<QJSValue>.toKtValue(context: CPointer<JSContext>): Any? {
 @OptIn(ExperimentalForeignApi::class)
 private fun CValue<QJSValue>.toKtValueInside(context: CPointer<JSContext>): Any? {
     val path = conversionPath
-    // Nothing is inside a value that is no object: it is not a level, and a number in 128
-    // arrays is not nested more than 128 levels deep
+    // Not an object: it is not a level of nesting
     if (JsValueGetNormTag(this) != JS_TAG_OBJECT) return convert(context)
     val obj = JsValueGetPtr(this)
     if ((conversionStart until path.size).any { path[it] == obj }) {
@@ -222,9 +210,8 @@ private fun CValue<QJSValue>.convert(context: CPointer<JSContext>): Any? {
 private val CONVERTED_KINDS = arrayOf("Promise", "Uint8Array", "Int8Array", "Set", "Map")
 
 /**
- * The first of the global constructors [names] that this value is an instance of, or null when it
- * is an instance of none. Fails when the engine cannot tell, which it cannot once its stack is
- * used up: taken for a plain object, a Set or a Map would arrive as an empty object.
+ * The first of the global constructors [names] that this value is an instance of, or null.
+ * Throws when the engine cannot tell: a Set or a Map must not be taken for a plain object.
  */
 @OptIn(ExperimentalForeignApi::class)
 private fun CValue<QJSValue>.constructorAmong(
@@ -235,13 +222,11 @@ private fun CValue<QJSValue>.constructorAmong(
     for (name in names) {
         val constructor = qjs_get_property_str(context, globalThis, name)
         if (JsValueGetNormTag(constructor) == JS_TAG_EXCEPTION) {
-            // The name could not be read: a script can have given it a getter that fails. The
-            // conversion ends with its error, and no other name is read after it
+            // The name could not be read (a failing getter): the conversion ends with its error
             checkContextException(context)
             qjsError("Cannot tell whether the value is a $name.")
         }
-        // A script can assign anything to these names. A value is an instance of nothing that
-        // is not an object, and the engine fails when it is asked
+        // A script can assign anything to these names, and the engine fails on a non-object
         if (JsValueGetNormTag(constructor) != JS_TAG_OBJECT) {
             qjs_free_value(context, constructor)
             continue
@@ -264,10 +249,7 @@ internal fun CValue<QJSValue>.toKtString(context: CPointer<JSContext>): String? 
     return readText(context)
 }
 
-/**
- * The text of a JS value. Its length comes from the engine: read as a C string, the text would end
- * at its first zero character.
- */
+/** The text of a JS value, read by its length: it may hold zero characters. */
 @OptIn(ExperimentalForeignApi::class)
 private fun CValue<QJSValue>.readText(context: CPointer<JSContext>): String? = memScoped {
     val length = alloc<size_tVar>()
@@ -300,7 +282,7 @@ internal fun jsErrorToKtError(context: CPointer<JSContext>, error: CValue<QJSVal
     return newKtError(name, message, stack)
 }
 
-/** The most lines of an error's stack that are joined. A stack trace has fewer. */
+/** The most lines of an error's stack that are joined. */
 private const val MAX_JOINED_STACK_LINES = 4096
 
 /** The most characters of an error's stack that are joined. */
@@ -310,7 +292,7 @@ private const val MAX_JOINED_STACK_LENGTH = 1024 * 1024
 private fun joinStackFrames(context: CPointer<JSContext>, stack: CValue<QJSValue>): String? {
     val frameCount = qjs_get_property_str(context, stack, "length").use(context) {
         if (qjs_is_exception(this) == 1) {
-            // A Proxy can fail to give its length. Its error is dropped, as the one of a line is
+            // A Proxy can fail to give its length: drop its error
             qjs_free_value(context, qjs_get_exception(context))
             null
         } else if (JsValueGetNormTag(this) == JS_TAG_INT) {
@@ -330,8 +312,7 @@ private fun joinStackFrames(context: CPointer<JSContext>, stack: CValue<QJSValue
         val frame = qjs_get_property_uint32(context, stack, index.toUInt()).use(context) {
             val frame = toKtString(context)
             if (frame == null) {
-                // An element that has no text, a Symbol for one. The engine has raised an error
-                // of its own for it, which must not take the place of the error that is read here
+                // No text (a Symbol for instance): drop its error, it is not the error being read
                 qjs_free_value(context, qjs_get_exception(context))
             }
             frame
@@ -385,8 +366,7 @@ private fun jsInt8ArrayToKtByteArray(
     context: CPointer<JSContext>,
     array: CValue<QJSValue>
 ): ByteArray = memScoped {
-    // An array made with subarray(), or laid over a part of a buffer, shares the buffer of the
-    // whole. What it shows is the part from its offset on, of its own length.
+    // A typed array may show only a part of its buffer: from its offset, of its own length
     val offset = alloc<size_tVar>()
     val length = alloc<size_tVar>()
     val size = alloc<size_tVar>()
@@ -426,10 +406,8 @@ private fun jsArrayToKtList(
     if (length.value !in 0..MAX_CONVERTED_ARRAY_LENGTH) {
         qjsError("An array of ${length.value} elements is too large to be converted.")
     }
-    // The engine is asked whether it has stack left, because nothing else would ask: a Set, a Map
-    // and an object are converted with calls into the engine, which refuses them once the stack
-    // it may use is used up, and an array is converted without. The question is one that no
-    // script can change the answer of, as it could that of a call.
+    // Unlike a Set, a Map or an object, an array is converted without a call into the engine
+    // that would check the stack
     if (qjs_check_stack(context) != 0) {
         checkContextException(context)
         qjsError("Cannot convert an array nested this deep.")
@@ -464,8 +442,7 @@ private fun jsSetToKtSet(
         while (true) {
             val entry = qjs_call(context, nextFunc, iterator, 0, null)
             if (qjs_is_exception(entry) == 1) {
-                // The engine could not go on, which it says when its stack is used up. A value
-                // that is nested deep enough gets there before it gets to the limit of this file
+                // The engine could not go on, for instance when its stack is used up
                 checkContextException(context)
                 qjsError("Cannot read the next element of the Set.")
             }

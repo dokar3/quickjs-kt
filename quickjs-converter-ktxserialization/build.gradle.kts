@@ -54,10 +54,8 @@ android {
     defaultConfig {
         minSdk = libs.versions.android.minSdk.get().toInt()
 
-        // An app has to compile against at least this API level to use the library. Without
-        // this block the Android Gradle plugin writes our own compileSdk here, and an app
-        // that compiles against anything older fails at checkAarMetadata although the
-        // library uses no API newer than its minSdk.
+        // The lowest compileSdk an app may use. Without this the Android Gradle plugin
+        // writes the library's own compileSdk and checkAarMetadata rejects older apps.
         aarMetadata {
             minCompileSdk = libs.versions.android.minSdk.get().toInt()
         }

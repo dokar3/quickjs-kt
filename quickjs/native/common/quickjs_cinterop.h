@@ -356,13 +356,10 @@ static inline QJSValue qjs_read_object(
     return qjs_wrap(JS_ReadObject(ctx, buf, buf_len, flags));
 }
 
-/* Of the engine, declared in libregexp.h: whether the stack it may use is used up. */
+/* Declared in libregexp.h. */
 int lre_check_stack_overflow(void *opaque, size_t alloca_size);
 
-/*
- * Whether the engine has stack left: 0 when it has, and -1 with the engine's "stack overflow"
- * error pending in the context when it has none. No script can change the answer.
- */
+/* Returns 0 if the engine has stack left, else -1 with a "stack overflow" error pending. */
 static inline int qjs_check_stack(JSContext *ctx) {
     if (!lre_check_stack_overflow(ctx, 0)) {
         return 0;

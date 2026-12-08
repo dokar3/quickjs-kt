@@ -4,9 +4,9 @@
 #include "js_value_util.h"
 #include "log_util.h"
 
-/** The most elements js_array_join() joins. A stack trace has fewer; a script can make more. */
+/** The most elements js_array_join() joins. */
 #define JS_ARRAY_JOIN_MAX_ELEMENTS 4096
-/** The most bytes js_array_join() joins: they are copied outside the memory limit of the runtime. */
+/** The most bytes js_array_join() joins: the copy is outside the runtime's memory limit. */
 #define JS_ARRAY_JOIN_MAX_BYTES (1024 * 1024)
 
 char *js_array_join(JSContext *context, JSValue array, const char *separator) {
@@ -15,7 +15,7 @@ char *js_array_join(JSContext *context, JSValue array, const char *separator) {
     }
     int is_array = JS_IsArray(context, array);
     if (is_array < 0) {
-        // A revoked Proxy. Its error is dropped, as the error of an element is below
+        // A revoked Proxy: drop its error
         JS_FreeValue(context, JS_GetException(context));
     }
     if (is_array <= 0) {
@@ -62,8 +62,7 @@ char *js_array_join(JSContext *context, JSValue array, const char *separator) {
         size_t len = 0;
         const char *line = JS_ToCStringLen(context, &len, element);
         if (line == NULL) {
-            // An element that has no text, a Symbol for instance. The engine has raised an
-            // error for it, which is dropped: the element is joined as an empty line
+            // No text (a Symbol for instance): drop the error and join an empty line
             JS_FreeValue(context, JS_GetException(context));
             len = 0;
         }
@@ -102,7 +101,7 @@ char *js_array_join(JSContext *context, JSValue array, const char *separator) {
     if (result != NULL) {
         size_t position = 0;
         for (int64_t i = 0; i < length; ++i) {
-            // A line ends at its first zero character, as it did before
+            // A line ends at its first zero character
             size_t part_len = strlen(parts[i]);
             memcpy(result + position, parts[i], part_len);
             position += part_len;
@@ -119,8 +118,6 @@ char *js_array_join(JSContext *context, JSValue array, const char *separator) {
     for (int64_t i = 0; i < length; ++i) {
         free(parts[i]);
     }
-    // The list of the parts itself: it was never freed, 8 bytes for every line of every
-    // stack trace that was joined
     free(parts);
 
     return result;
@@ -284,7 +281,7 @@ void js_error_stack(JSContext *context, JSValue error, char **out) {
             JS_FreeCString(context, str);
             *out = copy;
         } else {
-            // A stack that has no text. Its error must not be taken for the error that is read
+            // A stack with no text: drop its error, it is not the error being read
             JS_FreeValue(context, JS_GetException(context));
         }
     }

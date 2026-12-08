@@ -63,9 +63,8 @@ typedef struct {
      */
     cvector_vector_type(uint8_t)evaluate_result_active;
     /**
-     * How many host functions (function, getter and setter bindings) are running right now, one
-     * inside the other. While it is not zero, the script that called them is still on the stack,
-     * and the place the stack limit is counted from must stay where it is.
+     * Nesting depth of running host calls. While non-zero, the calling script is still on the
+     * stack and the stack top must not be moved.
      */
     int host_call_depth;
     /**

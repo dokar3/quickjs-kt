@@ -74,10 +74,7 @@ internal fun <T : Any?> T.toJsValue(
     }
 }
 
-/**
- * Makes a JS string of [text]. The engine is given the length of the text: a C string would end at
- * the first zero character of the text.
- */
+/** Makes a JS string of [text], passed by its length: it may hold zero characters. */
 @OptIn(ExperimentalForeignApi::class)
 internal fun newJsString(context: CPointer<JSContext>, text: String): CValue<QJSValue> {
     val utf8 = encodeForEngine(text)
@@ -85,15 +82,15 @@ internal fun newJsString(context: CPointer<JSContext>, text: String): CValue<QJS
     return utf8.usePinned { qjs_new_string_len(context, it.addressOf(0), utf8.size.convert()) }
 }
 
-/** How much of a message is kept when all of it does not fit in the memory of the runtime. */
+/** The characters of a message that are kept when it does not fit in the runtime's memory. */
 private const val MESSAGE_KEPT = 200
 
-/** How deep lists, sets, maps, objects and arrays may be nested in a value for a script. */
+/** How deep containers may be nested: every level takes stack of the thread. */
 private const val MAX_CONTAINER_DEPTH = 128
 
 /**
- * Sets a property of an error that is being made. Takes the value. A value or a property the
- * engine has no memory for is left out, and its error with it: the error being made is passed.
+ * Sets a property of an error being made. Takes the value. On failure the property is left
+ * out and the pending error dropped.
  */
 @OptIn(ExperimentalForeignApi::class)
 private fun setOrLeaveOut(
@@ -110,12 +107,10 @@ private fun setOrLeaveOut(
 @OptIn(ExperimentalForeignApi::class, ExperimentalNativeApi::class)
 internal fun ktErrorToJsError(context: CPointer<JSContext>, error: Throwable): CValue<QJSValue> {
     val jsError = qjs_new_error(context)
-    // No memory for an error object. The error of the engine is pending and is the caller's:
-    // nothing is set on what is no object, and nothing below may take the pending error away
+    // No memory for an error object: the engine's pending error is the caller's
     if (qjs_is_exception(jsError) == 1) return jsError
 
-    // A class without a name of its own, an anonymous object or a class declared inside a
-    // function, has no qualified name on Kotlin/Native
+    // An anonymous or local class has no qualified name on Kotlin/Native
     val className = error::class.qualifiedName ?: error::class.simpleName ?: "Error"
     setOrLeaveOut(context, jsError, "name", qjs_new_string(context, className.cstr))
 
@@ -123,9 +118,7 @@ internal fun ktErrorToJsError(context: CPointer<JSContext>, error: Throwable): C
     if (ktMessage != null) {
         var message = newJsString(context, ktMessage)
         if (qjs_is_exception(message) == 1) {
-            // The message does not fit in the memory the runtime may use. The error is passed
-            // all the same, with the beginning of its message: an error that cannot be passed
-            // leaves the call it was to reject pending, and its script waiting
+            // No memory for the message: pass the error with the beginning of it
             qjs_free_value(context, qjs_get_exception(context))
             message = newJsString(
                 context,
@@ -182,8 +175,7 @@ private fun ktByteBufferToJsByteArray(
     size: ULong,
     arrayType: String,
 ): CValue<QJSValue> = memScoped {
-    // The engine copies the bytes into memory of its own, so the runtime's memory limit counts
-    // them and they are freed with the array buffer.
+    // The engine copies the bytes, so the runtime's memory limit counts them
     val arrayBuffer = qjs_new_array_buffer_copy(
         ctx = context,
         buf = buffer.getPointer(this).reinterpret<uint8_tVar>(),
@@ -200,12 +192,11 @@ private fun ktByteBufferToJsByteArray(
 }
 
 /**
- * What the conversion of one value to JavaScript keeps of the containers (arrays, lists, sets,
- * maps, objects) in it. Containers are known by [Any.identityHashCode]: [Any.hashCode] would not
- * end for a container that contains itself.
+ * The containers of one value being converted to JavaScript, known by [Any.identityHashCode]:
+ * [Any.hashCode] would not end for a container that contains itself.
  */
 internal class ContainersUnderWay {
-    /** The containers whose conversion is under way: one that is found in here contains itself. */
+    /** The containers being converted: one that is found in here contains itself. */
     val path = HashSet<Int>()
 
     /** The containers whose conversion is over. */
@@ -215,12 +206,8 @@ internal class ContainersUnderWay {
     private var convertedAgain = 0L
 
     /**
-     * To be called when the conversion of a container is over. A container that is used in two
-     * places is converted twice, to two values that a script can change apart. A few containers
-     * that are used in each other again and again are as many values as a tree without shared
-     * parts would be, 2^30 for thirty lists that each hold the one before twice. So there is an
-     * end to it: [MAX_CONVERTED_AGAIN] such conversions, or [CONVERTED_AGAIN_PER_CONTAINER] for
-     * every container of the value if that is more.
+     * Notes a converted container. Throws when containers were converted again more often than
+     * [MAX_CONVERTED_AGAIN], or [CONVERTED_AGAIN_PER_CONTAINER] per container if that is more.
      */
     @OptIn(ExperimentalNativeApi::class)
     fun converted(container: Any) {
@@ -242,11 +229,7 @@ internal class ContainersUnderWay {
     }
 }
 
-/**
- * The value, when the engine has made it. Throws the error of the engine when it has not: a
- * container must not go on with a part that is missing, and nothing must be left pending in the
- * engine for whatever runs there next. The engine fails when the memory limit is reached.
- */
+/** The value, or the engine's pending error thrown when the engine could not make it. */
 @OptIn(ExperimentalForeignApi::class)
 private fun CValue<QJSValue>.orEngineError(context: CPointer<JSContext>): CValue<QJSValue> {
     if (qjs_is_exception(this) == 1) throw takePendingException(context)
@@ -413,11 +396,8 @@ private fun newJsObjectFromConstructor(
 }
 
 /**
- * Converts a value that is inside the containers that [containers] holds. Fails when the value is
- * one of them, which is to say when it contains itself. The value is on the path only while it is
- * converted: a value that is used in two places of an answer does not contain itself.
- *
- * Fails also when the engine could not make the value, with the error of the engine.
+ * Converts a value inside the containers that [containers] holds. Throws when it is one of
+ * them, or when the engine could not make it.
  */
 @OptIn(ExperimentalForeignApi::class, ExperimentalNativeApi::class)
 private fun Any?.toJsValueInside(
@@ -434,8 +414,6 @@ private fun Any?.toJsValueInside(
         return toJsValue(context, containers).orEngineError(context)
     }
     val identityHashCode = this.identityHashCode()
-    // Every level takes stack, here and in the engine: a value that is nested without an end
-    // would use up the stack of the thread. The limit is the one of the JNI converter
     if (containers.path.size >= MAX_CONTAINER_DEPTH) {
         qjsError("The value is nested more than $MAX_CONTAINER_DEPTH levels deep.")
     }

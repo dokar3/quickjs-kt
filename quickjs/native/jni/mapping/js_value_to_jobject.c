@@ -9,25 +9,15 @@
 #include "jni_types_util.h"
 #include "jni_string_util.h"
 
-/**
- * The most elements of an array that are converted. An array can claim any length up to 4 billion
- * without holding anything (new Array(4294967295)); converting one would take hours and more memory
- * than there is.
- */
+/** The most elements of an array that are converted: an empty array can claim any length. */
 #define MAX_CONVERTED_ARRAY_LENGTH 16777216u
 
-/**
- * How deep values may be nested in each other when they are converted. Every level takes stack
- * of the thread, about 2 KB of it here.
- */
+/** How deep converted values may be nested: every level takes stack of the thread. */
 #define MAX_CONVERSION_DEPTH 128
 
 /**
- * Of the engine: whether the stack it may use is used up. It is the question the engine's regular
- * expressions ask, and the only form of it that the engine lets others ask. It is asked before an
- * array is converted, because nothing else would ask: a Set, a Map and an object are converted
- * with calls into the engine, which refuses them once its stack is used up, and an array is
- * converted without. No script can change the answer, as it could that of a call.
+ * Declared in libregexp.h. Asked before an array is converted: unlike a Set, a Map or an
+ * object, an array is converted without a call into the engine that would check the stack.
  */
 int lre_check_stack_overflow(void *opaque, size_t alloca_size);
 
@@ -40,21 +30,15 @@ static __thread int conversion_depth = 0;
  */
 static __thread void *conversion_path[MAX_CONVERSION_DEPTH];
 
-/**
- * Where in the path the conversion under way begins. A conversion can begin inside another one:
- * reading a property may run a getter, and a getter may call a host function, whose arguments are
- * converted. What the outer conversion has on the path is not a part of the inner value. The depth
- * is counted over all of them, because the stack is used by all of them.
- */
+/** Where the conversion under way begins on the path: a getter can start one inside another. */
 static __thread int conversion_start = 0;
 
 /** Converts a value that is a part of the value whose conversion is under way. */
 static jobject convert_inside(JNIEnv *env, JSContext *context, JSValue value);
 
 /**
- * Set when the conversion under way on this thread was refused for its size or its depth. Such a
- * refusal ends the whole conversion. An object leaves out a property that cannot be converted, and
- * must not take a refusal for one: the caller would get a part of the value and no error.
+ * Set when the conversion was refused for its size or depth. A refusal ends the whole
+ * conversion: an object must not take it for a property it can leave out.
  */
 static __thread int conversion_refused = 0;
 
@@ -113,10 +97,7 @@ jthrowable js_error_to_java_error(JNIEnv *env, JSContext *context, JSValue error
                 java_error_cls = NULL;
                 (*env)->DeleteLocalRef(env, exception);
             }
-            // The name of an error is text that a script chooses. Only a class of errors is
-            // created from it. Any other class with a constructor that takes a string would be
-            // created as well, and what such a constructor does is up to the class:
-            // java.io.PrintWriter empties the file its string names.
+            // A script chooses the name: only a Throwable class may be created from it
             if (java_error_cls != NULL &&
                 !(*env)->IsAssignableFrom(env, java_error_cls, cls_throwable(env))) {
                 (*env)->DeleteLocalRef(env, java_error_cls);
@@ -218,10 +199,7 @@ jthrowable js_error_to_java_error(JNIEnv *env, JSContext *context, JSValue error
     return java_error;
 }
 
-/**
- * Ends the conversion under way with the error that is pending in the engine, or with the message
- * given when there is none.
- */
+/** Ends the conversion with the engine's pending error, or with the fallback message. */
 static void fail_with_engine_error(JNIEnv *env, JSContext *context, const char *fallback) {
     conversion_refused = 1;
     if (!check_js_context_exception(env, context) && !(*env)->ExceptionCheck(env)) {
@@ -230,8 +208,8 @@ static void fail_with_engine_error(JNIEnv *env, JSContext *context, const char *
 }
 
 /**
- * Whether the value is an instance of the global constructor of that name. When the engine cannot
- * tell, which it cannot once its stack is used up, this sets *failed and says no.
+ * Whether the value is an instance of the global constructor of that name. Sets *failed and
+ * returns 0 when the engine cannot tell.
  */
 static int is_instance(JSContext *context, JSValue global_this, JSValue value,
                        const char *constructor_name, int *failed) {
@@ -240,13 +218,11 @@ static int is_instance(JSContext *context, JSValue global_this, JSValue value,
     }
     JSValue constructor = JS_GetPropertyStr(context, global_this, constructor_name);
     if (JS_IsException(constructor)) {
-        // The name could not be read: a script can have given it a getter that fails. Its error
-        // is pending, and no other name is read after it
+        // The name could not be read (a failing getter): its error is pending
         *failed = 1;
         return 0;
     }
-    // A script can assign anything to these names. A value is an instance of nothing that is not
-    // an object, and the engine fails when it is asked
+    // A script can assign anything to these names, and the engine fails on a non-object
     if (!JS_IsObject(constructor)) {
         JS_FreeValue(context, constructor);
         return 0;
@@ -328,8 +304,7 @@ jobject to_java_set(JNIEnv *env, JSContext *context, JSValue set) {
     for (;;) {
         JSValue entry = JS_Call(context, next_func, iterator, 0, 0);
         if (JS_IsException(entry)) {
-            // The engine could not go on, which it says when its stack is used up. A value that
-            // is nested deep enough gets there before it gets to the limit of this file
+            // The engine could not go on, for instance when its stack is used up
             fail_with_engine_error(env, context, "Cannot read the next element of the Set.");
             (*env)->DeleteLocalRef(env, java_set);
             java_set = NULL;
@@ -596,8 +571,7 @@ jobject object_to_java_js_object(JNIEnv *env, JSContext *context, JSValue value)
 }
 
 jobject js_int8array_to_java_byte_array(JNIEnv *env, JSContext *context, JSValue value) {
-    // An array made with subarray(), or laid over a part of a buffer, shares the buffer of the
-    // whole. What it shows is the part from its offset on, of its own length.
+    // A typed array may show only a part of its buffer: from its offset, of its own length
     size_t offset = 0;
     size_t length = 0;
     size_t size = 0;
@@ -751,8 +725,7 @@ static jobject convert_js_value(JNIEnv *env, JSContext *context, JSValue value) 
 }
 
 jobject js_value_to_jobject(JNIEnv *env, JSContext *context, JSValue value) {
-    // A conversion of its own, which may have begun inside another one. What was refused before
-    // is over, and what the outer one was refused stays so
+    // May begin inside another conversion, whose start and refusal are restored afterwards
     int outer_start = conversion_start;
     int outer_refused = conversion_refused;
     conversion_start = conversion_depth;
@@ -766,8 +739,7 @@ jobject js_value_to_jobject(JNIEnv *env, JSContext *context, JSValue value) {
 static jobject convert_inside(JNIEnv *env, JSContext *context, JSValue value) {
     void *object = JS_VALUE_GET_TAG(value) == JS_TAG_OBJECT ? JS_VALUE_GET_PTR(value) : NULL;
     if (object == NULL) {
-        // Nothing is inside it: it is not a level, and a number in 128 arrays is not nested
-        // more than 128 levels deep
+        // Not an object: it is not a level of nesting
         return convert_js_value(env, context, value);
     }
     for (int i = conversion_start; i < conversion_depth; i++) {

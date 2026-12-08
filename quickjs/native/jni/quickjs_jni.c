@@ -17,12 +17,8 @@
 #include "jni_string_util.h"
 
 /**
- * Tell the engine where the stack is now: that is the place it counts the stack limit from.
- *
- * Not while a host function is running. Its call came from a script that is still on the stack,
- * and counting from here anew would give that script the whole limit again: a recursion that
- * calls such a host function at every level would never reach its limit, and would end the
- * process when the stack of the thread runs out instead.
+ * Update the stack top, unless a host function is running: its calling script is still on the
+ * stack, and moving the top would give that script the whole stack limit again.
  */
 static void update_stack_top(Globals *globals, JSRuntime *runtime) {
     if (globals->host_call_depth == 0) {
@@ -1044,9 +1040,8 @@ Java_com_dokar_quickjs_QuickJs_invokeJsFunction(JNIEnv *env,
             }
             (*env)->DeleteLocalRef(env, element);
 
-            // The value cannot be passed to JavaScript. Throw the reason to the caller, which
-            // rejects the call with it. Left in the context it would fail whatever runs there
-            // next, and the call would never be settled.
+            // Throw the pending JS error to the caller: left in the context, it would fail
+            // whatever runs there next
             if (!(*env)->ExceptionCheck(env)) {
                 check_js_context_exception(env, context);
             }

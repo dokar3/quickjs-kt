@@ -34,9 +34,7 @@ internal fun safeCastToIntOrThrow(value: Long): Int {
 }
 
 internal fun safeCastToFloatOrThrow(value: Double): Float {
-    // Float.MIN_VALUE is the smallest number above zero that a Float can hold, not the lowest
-    // Float: zero and every negative number are in range. Out of range is a number that is too
-    // large either way, or too close to zero to be told from it.
+    // Float.MIN_VALUE is the smallest positive Float: zero and negative numbers are in range
     val magnitude = abs(value)
     if (magnitude > Float.MAX_VALUE || value != 0.0 && magnitude < Float.MIN_VALUE) {
         qjsError("Cannot cast Double($value) to Float: value out of range.")
@@ -44,10 +42,7 @@ internal fun safeCastToFloatOrThrow(value: Double): Float {
     return value.toFloat()
 }
 
-/**
- * The engine holds a whole number as a floating-point number once it is outside the 32-bit range:
- * 2 ** 31 arrives as the Double 2147483648.0.
- */
+/** The engine holds a whole number outside the 32-bit range as a Double. */
 internal fun safeCastToLongOrThrow(value: Double): Long {
     if (value != floor(value)) {
         qjsError("Cannot cast Double($value) to Long: not a whole number.")

@@ -27,31 +27,23 @@ void throw_circular_ref_error(JSContext *context) {
     JS_Throw(context, err);
 }
 
-/** How deep containers may be nested in each other. Every level takes stack of the thread. */
+/** How deep containers may be nested: every level takes stack of the thread. */
 #define MAX_CONTAINER_DEPTH 128
 
 /**
- * The containers (lists, sets, maps, objects, arrays) whose conversion is under way on this
- * thread, the outermost first. A value that is found in here contains itself.
- *
- * It is the containers under way that are kept, and not every container that was seen. A value
- * that is used in two places of an answer does not contain itself. And they are compared as
- * objects, not by their identity hash codes: two objects can have the same one, and in an answer
- * of tens of thousands of containers two of them usually do.
+ * The containers being converted on this thread, outermost first. A value found in here
+ * contains itself. Compared as objects: identity hash codes can collide.
  */
 static __thread jobject container_path[MAX_CONTAINER_DEPTH];
 static __thread int container_depth = 0;
 
 /**
- * Where in the path the value under way begins. A Set and a Map are made by calling their global
- * constructors, which a script can have replaced with a function of its own, and that function
- * can call a host function. What it returns is converted while the Set or Map is still on the
- * path, and is a value of its own: a container of the outer value that is in it does not contain
- * itself. The depth is counted over all of them, because the stack is used by all of them.
+ * Where the value being converted begins on the path: a replaced Set or Map constructor can
+ * start a conversion inside another. The depth counts all of them.
  */
 static __thread int container_start = 0;
 
-/** Puts a container on the path. Says no, with an error thrown, when the path is full. */
+/** Puts a container on the path. Returns 0 with an error thrown when the path is full. */
 static int enter_container(JSContext *context, jobject container) {
     if (container_depth >= MAX_CONTAINER_DEPTH) {
         JS_ThrowRangeError(context, "The value is nested more than %d levels deep.",
@@ -63,20 +55,15 @@ static int enter_container(JSContext *context, jobject container) {
 }
 
 /**
- * How often containers that were converted before may be converted again in one value: this many
- * times, or CONVERTED_AGAIN_PER_CONTAINER times for every container of the value if that is more.
- *
- * A container that is used in two places is converted twice, to two values that a script can
- * change apart. A few containers that are used in each other again and again are as many values as
- * a tree without shared parts would be, 2^30 for thirty lists that each hold the one before twice.
+ * How often one value may convert an already converted container again: this many times, or
+ * CONVERTED_AGAIN_PER_CONTAINER per container if that is more. Bounds shared containers.
  */
 #define MAX_CONVERTED_AGAIN 1048576
 #define CONVERTED_AGAIN_PER_CONTAINER 8
 
 /**
- * The identity hash codes of the containers of the value under way whose conversion is over: a
- * table with open addressing, 0 where a place is free. Two containers can have the same hash
- * code. One of them is then counted as converted again, which the allowance above has room for.
+ * Identity hash codes of the converted containers of the value under way: open addressing,
+ * 0 is a free place. A collision counts as converted again.
  */
 static __thread jint *converted_hashes = NULL;
 static __thread uint32_t converted_capacity = 0;
@@ -91,7 +78,7 @@ static void forget_converted(void) {
     converted_again = 0;
 }
 
-/** Notes a hash code. Says whether it was noted before. */
+/** Notes a hash code. Returns whether it was noted before. */
 static int converted_before(jint hash) {
     if (hash == 0) {
         hash = 1;
@@ -99,7 +86,7 @@ static int converted_before(jint hash) {
     if (converted_count * 2 >= converted_capacity) {
         uint32_t capacity = converted_capacity == 0 ? 64 : converted_capacity * 2;
         jint *hashes = calloc(capacity, sizeof(jint));
-        // Without memory for a larger table the one there is goes on being used
+        // Without memory for a larger table, keep using the current one
         if (hashes != NULL) {
             for (uint32_t i = 0; i < converted_capacity; i++) {
                 jint moved = converted_hashes[i];
@@ -117,7 +104,7 @@ static int converted_before(jint hash) {
         }
     }
     if (converted_capacity == 0) {
-        // No table at all: the value is converted as if nothing in it were used twice
+        // No table at all: convert as if nothing were used twice
         return 0;
     }
     uint32_t at = ((uint32_t) hash * 2654435761u) & (converted_capacity - 1);
@@ -128,8 +115,7 @@ static int converted_before(jint hash) {
         at = (at + 1) & (converted_capacity - 1);
     }
     if (converted_count + 1 >= converted_capacity) {
-        // The table could not grow and has one free place left, which ends the search above.
-        // Not noted: a container that is in the table is still found there
+        // The table could not grow: keep its last free place, which ends the search above
         return 0;
     }
     converted_hashes[at] = hash;
@@ -138,13 +124,13 @@ static int converted_before(jint hash) {
 }
 
 /**
- * Takes the innermost container off the path, and hands on what it was converted to: or an error,
- * when containers that were converted before have been converted again too often.
+ * Takes the innermost container off the path. Returns what it was converted to, or an error
+ * when containers have been converted again too often.
  */
 static JSValue leave_container(JNIEnv *env, JSContext *context, JSValue converted) {
     container_depth--;
     if (container_depth == 0) {
-        // The outermost container: the value is over
+        // The outermost container: the value is done
         forget_converted();
         return converted;
     }
@@ -229,7 +215,7 @@ JSValue new_js_object_from_constructor(JSContext *context, const char *construct
         JS_Throw(context, new_js_error(context, "TypeMappingError", message, 0, NULL));
         result = JS_EXCEPTION;
     } else {
-        // What a host function returns while the constructor runs is a value of its own
+        // A host function called by the constructor converts a value of its own
         int outer_start = container_start;
         container_start = container_depth;
         result = JS_CallConstructor(context, js_constructor, argc, argv);
@@ -368,9 +354,8 @@ JSValue java_map_to_js_map(JNIEnv *env, JSContext *context,
             JS_FreeValue(context, js_key);
             JS_FreeValue(context, js_value);
         } else {
-            // The engine frees what it is given to set, also when it fails. The value is not
-            // set when the key could not be: a script can have given Array.prototype setters,
-            // and the error of the second would take the place of the first
+            // The engine frees what it is given to set, also when it fails. Skip the value
+            // when the key failed, so its error does not replace the first
             entry_failed = JS_SetPropertyUint32(context, js_entry, 0, js_key) < 0;
             if (entry_failed) {
                 JS_FreeValue(context, js_value);
@@ -552,12 +537,12 @@ static void set_js_error_stack(JNIEnv *env, JSContext *context, JSValue error,
     }
 }
 
-/** How much of a message is kept when all of it does not fit in the memory of the runtime. */
+/** The bytes of a message that are kept when it does not fit in the runtime's memory. */
 #define MESSAGE_KEPT 200
 
 /**
- * Sets a property of an error that is being made. Takes the value. A value or a property the
- * engine has no memory for is left out, and its error with it: the error being made is passed.
+ * Sets a property of an error being made. Takes the value. On failure the property is left
+ * out and the pending error dropped.
  */
 static void set_or_leave_out(JSContext *context, JSValue error, const char *name, JSValue value) {
     if (JS_IsException(value) || JS_SetPropertyStr(context, error, name, value) < 0) {
@@ -568,8 +553,7 @@ static void set_or_leave_out(JSContext *context, JSValue error, const char *name
 JSValue java_throwable_to_js_error(JNIEnv *env, JSContext *context, jthrowable throwable) {
     JSValue error = JS_NewError(context);
     if (JS_IsException(error)) {
-        // No memory for an error object. The error of the engine is pending and is the caller's:
-        // nothing is set on what is no object, and nothing below may take the pending error away
+        // No memory for an error object: the engine's pending error is the caller's
         return error;
     }
 
@@ -592,9 +576,7 @@ JSValue java_throwable_to_js_error(JNIEnv *env, JSContext *context, jthrowable t
         if (jni_string_to_utf8(env, j_message, &utf8)) {
             JSValue js_message = JS_NewStringLen(context, utf8.data, utf8.length);
             if (JS_IsException(js_message)) {
-                // The message does not fit in the memory the runtime may use. The error is passed
-                // all the same, with the beginning of its message: an error that cannot be passed
-                // leaves the call it was to reject pending, and its script waiting
+                // No memory for the message: pass the error with the beginning of it
                 JS_FreeValue(context, JS_GetException(context));
                 size_t kept = utf8.length < MESSAGE_KEPT ? utf8.length : MESSAGE_KEPT;
                 // Not in the middle of a character
@@ -734,16 +716,15 @@ JSValue byte_array_to_js_byte_array(JNIEnv *env, JSContext *context, jobject val
     size_t size = (*env)->GetArrayLength(env, value);
     jbyte *bytes = (*env)->GetByteArrayElements(env, value, NULL);
     if (bytes == NULL) {
-        // The VM could not give access to the elements and has raised OutOfMemoryError.
+        // The VM has raised OutOfMemoryError
         if ((*env)->ExceptionCheck(env)) {
             (*env)->ExceptionClear(env);
         }
         return JS_ThrowOutOfMemory(context);
     }
-    // The engine copies the bytes into memory of its own, so the runtime's memory limit counts
-    // them and they are freed with the array buffer.
+    // The engine copies the bytes, so the runtime's memory limit counts them
     JSValue array_buffer = JS_NewArrayBufferCopy(context, (const uint8_t *) bytes, size);
-    // Nothing was written to the elements, so there is nothing to copy back.
+    // Nothing was written, so nothing is copied back
     (*env)->ReleaseByteArrayElements(env, value, bytes, JNI_ABORT);
     if (JS_IsException(array_buffer)) {
         return JS_EXCEPTION;

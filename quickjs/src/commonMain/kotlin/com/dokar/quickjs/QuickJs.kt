@@ -196,10 +196,8 @@ expect class QuickJs {
      * In Kotlin, it's a suspend function, so another suspend can be called, including [evaluate]
      * on this QuickJS instance.
      *
-     * [evaluate] on another instance is an evaluation of its own on that instance and waits,
-     * like any other, for the evaluation that is under way there. That evaluation must not wait
-     * for this function by other means than its own [evaluate] calls, a channel or a deferred
-     * for example: the two would wait for each other until one of them is cancelled.
+     * [evaluate] on another instance waits for the evaluation under way there, which must not
+     * wait for this function by other means than its own [evaluate] calls.
      *
      * @param name The name in JavaScript code.
      * @param binding The kotlin binding.

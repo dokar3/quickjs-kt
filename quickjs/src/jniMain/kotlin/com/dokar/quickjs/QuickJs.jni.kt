@@ -154,9 +154,8 @@ suspend fun <T> QuickJs.evaluate(
  * - **Mutexes**:
  *   - [rootEvaluationMutex]: Serializes top-level evaluations while allowing nested calls in the same session.
  *   - [jsMutex]: Guards all native runtime/context access across threads (eval, microtasks, bindings, GC, close).
- *   - [jobsMutex]: Protects session state, active result handles, and tracked [asyncJobs]. It is only ever
- *     taken with `withLockSync`, never with the suspending `withLock`, and never held while a job is cancelled:
- *     see the property.
+ *   - [jobsMutex]: Protects session state, active result handles, and tracked [asyncJobs]. Only ever taken
+ *     with `withLockSync`, and never held while a job is cancelled.
  *   - [interruptMutex]: Synchronizes native interrupt requests and polling independently of [jsMutex].
  * - **Sessions**: [EvaluationSession] scopes an evaluation tree (root eval + child evals triggered by async bindings),
  *   tracking active evaluations, unhandled promise rejections, and background coroutine cancellation.
@@ -251,11 +250,8 @@ actual class QuickJs private constructor(
     private val runtimeProgress = MutableStateFlow(0L)
 
     /**
-     * Only ever taken with `withLockSync`. A coroutine that waits for a [Mutex] with the suspending
-     * `withLock` is handed the lock when its holder lets go, before it runs again. If it needs the
-     * engine's thread to run again, and that thread is meanwhile trying the same lock with
-     * `withLockSync` (the completion handler of a host call does), neither ever gets on: close()
-     * called from another thread used to end like that.
+     * Only ever take this with `withLockSync`, never the suspending `withLock`: a suspended waiter
+     * that needs the engine's thread to resume would block a `withLockSync` on that thread for good.
      */
     private val jobsMutex = Mutex()
     private val asyncJobs = mutableListOf<AsyncJob>()
@@ -342,10 +338,7 @@ actual class QuickJs private constructor(
                 preloadedClasses,
                 moduleLoader != null,
             )
-            // Give the runtime the default that maxStackSize states. Until the property is
-            // assigned the engine would otherwise keep its own limit of 1 MB, which is the whole
-            // stack of a thread created with defaults: deep recursion then overflows the real
-            // stack and ends the process instead of raising an error.
+            // Apply the maxStackSize default: the engine's own limit can exceed the thread's stack
             setMaxStackSize(runtime, globals, maxStackSize)
         } catch (error: Throwable) {
             close()
@@ -487,10 +480,8 @@ actual class QuickJs private constructor(
     }
 
     /**
-     * Rejects the call of an async function with [error]. The call has to end: left pending, it
-     * keeps its script waiting for ever. So when the error cannot be passed to the script, which
-     * takes memory, the evaluation fails with it instead.
-     * Must be called with [jsMutex] held.
+     * Rejects the call of an async function with [error], or fails the evaluation with it when
+     * the error cannot be passed to the script. Must be called with [jsMutex] held.
      */
     private fun rejectAsyncCall(session: EvaluationSession, rejectHandle: Long, error: Throwable) {
         try {
@@ -508,28 +499,22 @@ actual class QuickJs private constructor(
     /** Coordinates evaluation, root-level locking, and interrupt/cancellation translation. */
     private suspend fun evalAndAwait(evalBlock: suspend () -> Long): Any? {
         ensureNotClosed()
-        // The session of the evaluation whose host function is making this one, if there is one.
-        // A session of this instance is gone on with. A session of another instance is not: this
-        // evaluation is a root evaluation here, with a time limit, an interrupt and a clean-up of
-        // its own. Taken for a part of the other instance's evaluation it had none of them:
-        // cancelling its caller did not stop it, its async functions ran to their end, and its
-        // unhandled rejections failed the other instance's evaluation.
+        // A host function of this instance goes on with its session. One of another instance makes
+        // a root evaluation here, with a time limit, an interrupt and a clean-up of its own.
         val caller = coroutineContext[EvaluationSession]
         if (caller != null && caller.owner === this) {
             return evalNested(caller, evalBlock)
         }
         while (true) {
-            // The root evaluation that is under way here may be waiting for the caller. Waiting
-            // for it would never end, so this one runs as a part of it: see [EvaluationWaits].
+            // Runs as a part of the root evaluation under way here when that one waits for the
+            // caller: see [EvaluationWaits]
             val holder = if (caller == null) {
                 null
             } else {
                 EvaluationWaits.waitOrJoin(caller.waitNode, rootEvaluation)
             }
             if (caller == null || holder == null) {
-                // The caller waits until this evaluation has ended, and no longer: the wait is
-                // taken back before another evaluation can hold this runtime. Left a moment
-                // longer, it would say that the caller waits for that one
+                // The wait is taken back before another evaluation can hold this runtime
                 val waiting = caller?.waitNode
                 var noted = waiting != null
                 val waitOver = {
@@ -553,8 +538,7 @@ actual class QuickJs private constructor(
                     evalBlock()
                 }
             } catch (e: CancellationException) {
-                // The holder ended before this evaluation began. It waits for nothing any more,
-                // so the question is asked again
+                // The holder ended before this evaluation began: ask again
                 if (started || !holderSession.ended) throw e
                 coroutineContext.ensureActive()
             } finally {
@@ -597,10 +581,8 @@ actual class QuickJs private constructor(
             interruptOnCancel.invokeOnCompletion { cause ->
                 if (cause is CancellationException) {
                     requestInterruptIfOpen()
-                    // The async functions are cancelled here too, and not only at the end of the
-                    // evaluation: getting there needs this runtime's thread, and one of them may be
-                    // keeping it with a busy script of another runtime. Cancelling that async
-                    // function from here is what interrupts the script.
+                    // Cancelled here too: an async function may keep this runtime's thread with
+                    // a busy script of another runtime, and cancelling it interrupts that script
                     cancelAsyncJobsOf(session)
                 }
             }
@@ -615,16 +597,11 @@ actual class QuickJs private constructor(
                 throw e
             } finally {
                 // The flags are reset with the engine in hand, and the stack limit is restored
-                // first when an interrupt has fired. An interrupt sets the limit to 1 byte.
-                // Reset without the engine, the flags could be cleared just after a script
-                // that a host function of this evaluation was still running had been
-                // interrupted. Nothing then said that the limit was to be restored, and every
-                // later evaluation failed with "stack overflow".
+                // first when an interrupt has fired: an interrupt sets the limit to 1 byte
                 withContext(NonCancellable) {
                     jsMutex.withLock {
-                        // Not before the engine is in hand: a host function of this evaluation
-                        // may be running a script that keeps it, and until then cancelling the
-                        // caller has to go on interrupting that script
+                        // Not before the engine is in hand: until then, cancelling the caller
+                        // must go on interrupting a script that a host function still runs
                         interruptOnCancel.complete()
                         if (!isClosed && wasInterrupted()) {
                             clearPendingJobs(runtime, globals, maxStackSize)
@@ -682,10 +659,7 @@ actual class QuickJs private constructor(
             handleException(session, evaluation, isRoot)
             return result
         } finally {
-            // From here on no evaluation of a host function of this one starts or goes on. One
-            // that started now could keep the engine for as long as its script runs, with the
-            // clean-up below waiting for it, and it would run on with the flags of this
-            // evaluation reset.
+            // From here on no evaluation made by a host function of this one starts or goes on
             if (isRoot) session.ended = true
             val handle = resultHandle
             val clearJobs = isRoot && pollInterrupt()
@@ -805,8 +779,7 @@ actual class QuickJs private constructor(
     /** Cancels the async functions of [session] that are still running. May be called on any thread. */
     private fun cancelAsyncJobsOf(session: EvaluationSession) {
         val jobs = jobsMutex.withLockSync {
-            // Not only the active ones: an async function is in the list a moment before it
-            // is started, and one that is cancelled then does not start
+            // Not only the active ones: an async function is listed before it is started
             asyncJobs.filter { it.session === session && !it.job.isCompleted }.map { it.job }
         }
         jobs.forEach { it.cancel() }
@@ -1237,8 +1210,8 @@ actual class QuickJs private constructor(
     }
 
     /**
-     * Refuses to go on with an evaluation that a host function has made when the evaluation that
-     * called the host function has ended. Must be called with [jsMutex] held.
+     * Throws when the root evaluation of [session] has ended: no evaluation made by one of its
+     * host functions may go on. Must be called with [jsMutex] held.
      */
     private fun ensureNotEnded(session: EvaluationSession) {
         if (session.ended) {
@@ -1416,11 +1389,8 @@ actual class QuickJs private constructor(
         val waitNode = EvaluationWaitNode(this)
 
         /**
-         * Set when the evaluation that this session was made for begins its clean-up. Its host
-         * functions are cancelled then, and an evaluation that one of them still makes on this
-         * instance must not run: no time limit and no cancellation would apply to it any more.
-         * Set once, by the root evaluation. Read with [jsMutex] held where an evaluation is
-         * refused, so that one that was let in is over before the flags are reset.
+         * Set once, when the root evaluation of this session begins its clean-up. Read with
+         * [jsMutex] held, so that an evaluation that was let in is over before the flags are reset.
          */
         @Volatile
         var ended = false
