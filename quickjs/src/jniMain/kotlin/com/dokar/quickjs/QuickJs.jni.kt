@@ -539,6 +539,7 @@ actual class QuickJs private constructor(
             loadModules(session)
             resultHandle = jsMutex.withLock {
                 ensureNotClosed()
+                ensureNotEnded(session)
                 val handle = withEvaluation(session, evaluation) { evalBlock() }
                 resultHandle = handle
                 evaluation.handle = handle
@@ -562,6 +563,7 @@ actual class QuickJs private constructor(
             }
             val result = jsMutex.withLock {
                 if (isClosed) throw CancellationException("Already closed.")
+                ensureNotEnded(session)
                 withEvaluation(session, evaluation) {
                     getEvaluateResult(context, globals, resultHandle)
                 }
@@ -569,6 +571,8 @@ actual class QuickJs private constructor(
             handleException(session, evaluation, isRoot)
             return result
         } finally {
+            // From here on no evaluation made by a host function of this one starts or goes on
+            if (isRoot) session.ended = true
             val handle = resultHandle
             val clearJobs = isRoot && pollInterrupt()
             if (handle != null || isRoot) {
@@ -716,6 +720,7 @@ actual class QuickJs private constructor(
             val observedProgress = runtimeProgress.value
             val (resultPending, executedJobs) = jsMutex.withLock {
                 if (isClosed) throw CancellationException("Already closed.")
+                ensureNotEnded(session)
                 withEvaluationSession(session) {
                     var executedAny = false
                     // Not stopped by an unhandled rejection: one can be handled by a job still queued.
@@ -857,6 +862,7 @@ actual class QuickJs private constructor(
     /** Loads queued modules using the legacy addModule behavior. */
     private suspend fun loadModules(session: EvaluationSession) = jsMutex.withLock {
         ensureNotClosed()
+        ensureNotEnded(session)
         withEvaluationSession(session) {
             while (modules.isNotEmpty()) {
                 val module = modules.removeAt(0)
@@ -1109,6 +1115,16 @@ actual class QuickJs private constructor(
         runtimeProgress.update { it + 1 }
     }
 
+    /**
+     * Throws when the root evaluation of [session] has ended: no evaluation made by one of its
+     * host functions may go on. Must be called with [jsMutex] held.
+     */
+    private fun ensureNotEnded(session: EvaluationSession) {
+        if (session.ended) {
+            throw CancellationException("The evaluation that started this one has ended.")
+        }
+    }
+
     private fun ensureNotClosed() {
         if (isClosed || runtime == 0L || context == 0L || globals == 0L) {
             qjsError("Already closed.")
@@ -1271,6 +1287,13 @@ actual class QuickJs private constructor(
     private class EvaluationSession : AbstractCoroutineContextElement(Key) {
         val evaluations = mutableMapOf<Long, EvaluationState>()
         val unhandledRejections = linkedMapOf<Long, Throwable>()
+
+        /**
+         * Set when the root evaluation of this session begins its clean-up. Read with [jsMutex]
+         * held, so that an evaluation that was let in is over before the flags are reset.
+         */
+        @Volatile
+        var ended = false
 
         companion object Key : CoroutineContext.Key<EvaluationSession>
     }
