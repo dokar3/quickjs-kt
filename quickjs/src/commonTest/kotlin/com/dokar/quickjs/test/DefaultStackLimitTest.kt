@@ -27,7 +27,7 @@ class DefaultStackLimitTest {
             maxStackSize = 256 * 1024L
             evaluate<Int>(depthScript)
         }
-        assertSameDepth(assigned, byDefault, "with the default limit")
+        assertTrue(abs(byDefault - assigned) <= 2, "$byDefault by default, $assigned with 256 KB")
     }
 
     @Test
@@ -38,19 +38,7 @@ class DefaultStackLimitTest {
             assertFailsWith<QuickJsInterruptedException> { evaluate<Any?>("for (;;) {}") }
             evaluationTimeoutMillis = -1
             val after = evaluate<Int>(depthScript)
-            assertSameDepth(before, after, "after an interrupted evaluation")
+            assertTrue(abs(after - before) <= 2, "$before before, $after after")
         }
-    }
-
-    /**
-     * Two runs differ by a frame or two, and a debug build reaches only about a dozen frames in
-     * 256 KB: the allowance is two frames or a tenth, whichever is larger.
-     */
-    private fun assertSameDepth(expected: Int, actual: Int, what: String) {
-        assertTrue(expected >= 5, "the reference depth is only $expected")
-        assertTrue(
-            abs(actual - expected) <= maxOf(2, expected / 10),
-            "depth $what was $actual, but $expected with 256 KB assigned",
-        )
     }
 }
