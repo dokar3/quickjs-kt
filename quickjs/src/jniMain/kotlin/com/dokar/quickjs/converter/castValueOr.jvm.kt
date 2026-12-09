@@ -23,10 +23,14 @@ internal actual fun <T : Any?> castValueOr(
             }
         }
 
+        java.lang.Long::class.java,
         Long::class.java -> {
             if (value is Long) {
                 // Long -> long
                 return value as T
+            } else if (value is Double) {
+                // Double -> long
+                return safeCastToLongOrThrow(value) as T
             }
         }
 
