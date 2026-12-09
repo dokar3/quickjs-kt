@@ -11,4 +11,5 @@
 
 - Make your functions clean, concise and focused; including naming and logic (e.g., prefer `release_js_function_by_handles(handles)` over `release_js_functions_pairs(first_handle)`)
 - Prefer clean and fresh APIs over compatibility patches when introducing breaking changes
+- Prefer single-line, accurate commit messages
 - Simplify and improve your design and implementation until you can't
