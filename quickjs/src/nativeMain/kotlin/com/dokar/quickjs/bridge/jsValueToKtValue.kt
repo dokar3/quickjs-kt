@@ -193,6 +193,9 @@ internal fun jsErrorToKtError(context: CPointer<JSContext>, error: CValue<QJSVal
     return newKtError(name, message, stack)
 }
 
+private const val MAX_JOINED_STACK_LINES = 4096
+private const val MAX_JOINED_STACK_LENGTH = 1024 * 1024
+
 @OptIn(ExperimentalForeignApi::class)
 private fun joinStackFrames(context: CPointer<JSContext>, stack: CValue<QJSValue>): String? {
     val frameCount = qjs_get_property_str(context, stack, "length").use(context) {
@@ -203,11 +206,25 @@ private fun joinStackFrames(context: CPointer<JSContext>, stack: CValue<QJSValue
                 count.value
             }
         } else {
+            // A Proxy of an array can throw here
+            qjs_free_value(context, qjs_get_exception(context))
             null
         }
     } ?: return null
-    val frames = (0 until frameCount).mapNotNull { index ->
-        qjs_get_property_uint32(context, stack, index.toUInt()).use(context) { toKtString(context) }
+    val frames = ArrayList<String>()
+    var length = 0
+    for (index in 0 until minOf(frameCount, MAX_JOINED_STACK_LINES)) {
+        val frame = qjs_get_property_uint32(context, stack, index.toUInt())
+            .use(context) { toKtString(context) }
+        if (frame == null) {
+            // No text (a Symbol for instance): its error is not the one being read
+            qjs_free_value(context, qjs_get_exception(context))
+            continue
+        }
+        // This line and the ones after it are left out
+        if (length + frame.length > MAX_JOINED_STACK_LENGTH) break
+        frames += frame
+        length += frame.length + 1
     }
     return frames.joinToString("\n").takeIf { it.isNotEmpty() }
 }
