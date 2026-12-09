@@ -299,7 +299,7 @@ actual class QuickJs private constructor(
     actual fun <T> withNativeContext(block: (QuickJsNativeContext) -> T): T {
         return withJsLockSync {
             ensureNotClosed()
-            updateStackTop(runtime)
+            updateStackTop(runtime, globals)
             block(QuickJsNativeContext(contextAddress = context, runtimeAddress = runtime))
         }
     }
@@ -630,7 +630,8 @@ actual class QuickJs private constructor(
         var nativeCleanupError: Throwable? = null
         jsMutex.withLockSync {
             if (context != 0L && runtime != 0L) {
-                updateStackTop(runtime)
+                // No globals: the constructor failed before it made them
+                if (globals != 0L) updateStackTop(runtime, globals)
                 nativeCloseHandlers.asReversed().forEach { cleanup ->
                     try {
                         cleanup(
@@ -1161,7 +1162,7 @@ actual class QuickJs private constructor(
 
     private external fun requestInterrupt(state: Long)
 
-    private external fun updateStackTop(runtime: Long)
+    private external fun updateStackTop(runtime: Long, globals: Long)
 
     private external fun resetInterrupt(state: Long, timeoutMillis: Long)
 

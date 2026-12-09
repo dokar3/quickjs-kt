@@ -16,6 +16,16 @@
 #include "module_loader.h"
 #include "jni_string_util.h"
 
+/**
+ * Update the stack top, unless a host function is running: its calling script is still on the
+ * stack, and moving the top would give that script the whole stack limit again.
+ */
+static void update_stack_top(Globals *globals, JSRuntime *runtime) {
+    if (globals->host_call_depth == 0) {
+        JS_UpdateStackTop(runtime);
+    }
+}
+
 JSRuntime *runtime_from_ptr(JNIEnv *env, jlong ptr) {
     if (ptr == 0) {
         jni_throw_qjs_exception(env, "JS runtime is destroyed.");
@@ -384,7 +394,6 @@ Java_com_dokar_quickjs_QuickJs_gc(JNIEnv *env, jobject this, jlong runtime_ptr, 
     JSRuntime *runtime = runtime_from_ptr(env, runtime_ptr);
     Globals *globals = globals_from_ptr(env, globals_ptr);
     pthread_mutex_lock(&globals->js_mutex);
-    JS_UpdateStackTop(runtime);
     JS_RunGC(runtime);
     pthread_mutex_unlock(&globals->js_mutex);
 }
@@ -409,7 +418,6 @@ Java_com_dokar_quickjs_QuickJs_setMemoryLimit(JNIEnv *env, jobject this, jlong r
 
     pthread_mutex_lock(&globals->js_mutex);
 
-    JS_UpdateStackTop(runtime);
     JS_SetMemoryLimit(runtime, byte_count);
 
     pthread_mutex_unlock(&globals->js_mutex);
@@ -427,7 +435,6 @@ Java_com_dokar_quickjs_QuickJs_setMaxStackSize(JNIEnv *env, jobject this, jlong 
 
     pthread_mutex_lock(&globals->js_mutex);
 
-    JS_UpdateStackTop(runtime);
     JS_SetMaxStackSize(runtime, byte_count);
 
     pthread_mutex_unlock(&globals->js_mutex);
@@ -466,12 +473,14 @@ Java_com_dokar_quickjs_QuickJs_requestInterrupt(JNIEnv *env, jobject this, jlong
 }
 
 JNIEXPORT void JNICALL
-Java_com_dokar_quickjs_QuickJs_updateStackTop(JNIEnv *env, jobject this, jlong runtime_ptr) {
+Java_com_dokar_quickjs_QuickJs_updateStackTop(JNIEnv *env, jobject this, jlong runtime_ptr,
+                                              jlong globals_ptr) {
     JSRuntime *runtime = runtime_from_ptr(env, runtime_ptr);
-    if (runtime == NULL) {
+    Globals *globals = globals_from_ptr(env, globals_ptr);
+    if (runtime == NULL || globals == NULL) {
         return;
     }
-    JS_UpdateStackTop(runtime);
+    update_stack_top(globals, runtime);
 }
 
 /**
@@ -538,7 +547,6 @@ Java_com_dokar_quickjs_QuickJs_getMemoryUsage(JNIEnv *env, jobject this,
 
     pthread_mutex_lock(&globals->js_mutex);
 
-    JS_UpdateStackTop(runtime);
     JS_ComputeMemoryUsage(runtime, &memory_usage);
     jclass cls = cls_memory_usage(env);
     jobject usage = (*env)->NewObject(env, cls, method_memory_usage_init(env),
@@ -603,7 +611,7 @@ jlong store_evaluate_result(JNIEnv *env,
                             Globals *globals,
                             JSValue value) {
     pthread_mutex_lock(&globals->js_mutex);
-    JS_UpdateStackTop(JS_GetRuntime(context));
+    update_stack_top(globals, JS_GetRuntime(context));
     if (check_js_context_exception(env, context)) {
         JS_FreeValue(context, value);
         pthread_mutex_unlock(&globals->js_mutex);
@@ -683,7 +691,7 @@ jobject eval(JNIEnv *env, jlong context_ptr,
     // Update the stack top pointer before running the code, otherwise, when calling
     // this in a different thread rather than the initialization, unexpected stack overflow
     // errors may occur.
-    JS_UpdateStackTop(JS_GetRuntime(context));
+    update_stack_top(globals, JS_GetRuntime(context));
 
     // Run code
     JSValue value = JS_Eval(
@@ -760,7 +768,7 @@ Java_com_dokar_quickjs_QuickJs_resolveModuleGraphBytecode(JNIEnv *env,
         jni_throw_qjs_exception(env, "Cannot create module graph context.");
         return NULL;
     }
-    JS_UpdateStackTop(runtime);
+    update_stack_top(globals, runtime);
     JSValue entry = JS_ReadObject(
             context,
             (uint8_t *) buffer,
@@ -860,7 +868,7 @@ Java_com_dokar_quickjs_QuickJs_evaluate(JNIEnv *env,
     }
 
     pthread_mutex_lock(&globals->js_mutex);
-    JS_UpdateStackTop(JS_GetRuntime(context));
+    update_stack_top(globals, JS_GetRuntime(context));
     JSValue value = JS_Eval(
             context,
             code.data,
@@ -896,7 +904,7 @@ Java_com_dokar_quickjs_QuickJs_evaluateBytecode(JNIEnv *env, jobject this, jlong
 
     pthread_mutex_lock(&globals->js_mutex);
 
-    JS_UpdateStackTop(JS_GetRuntime(context));
+    update_stack_top(globals, JS_GetRuntime(context));
 
     // Read buffer
     JSValue bytecode = JS_ReadObject(context, (uint8_t *) buffer, buf_len, JS_READ_OBJ_BYTECODE | JS_READ_OBJ_REFERENCE);
@@ -1017,7 +1025,7 @@ Java_com_dokar_quickjs_QuickJs_invokeJsFunction(JNIEnv *env,
         return;
     }
 
-    JS_UpdateStackTop(JS_GetRuntime(context));
+    update_stack_top(globals, JS_GetRuntime(context));
 
     // Map args
     int argc = args != NULL ? (*env)->GetArrayLength(env, args) : 0;
@@ -1079,7 +1087,7 @@ Java_com_dokar_quickjs_QuickJs_releaseJsFunctionByHandles(JNIEnv *env,
         return;
     }
     pthread_mutex_lock(&globals->js_mutex);
-    JS_UpdateStackTop(JS_GetRuntime(context));
+    update_stack_top(globals, JS_GetRuntime(context));
     release_js_function_by_handles(context, globals, handles, (size_t) count);
     pthread_mutex_unlock(&globals->js_mutex);
     (*env)->ReleaseLongArrayElements(env, jhandles, handles, JNI_ABORT);
@@ -1104,7 +1112,7 @@ Java_com_dokar_quickjs_QuickJs_executePendingJob(JNIEnv *env,
 
     pthread_mutex_lock(&globals->js_mutex);
 
-    JS_UpdateStackTop(runtime);
+    update_stack_top(globals, runtime);
     if (check_js_context_exception(env, context)) {
         pthread_mutex_unlock(&globals->js_mutex);
 
@@ -1147,7 +1155,7 @@ Java_com_dokar_quickjs_QuickJs_isEvaluateResultPending(JNIEnv *env,
     }
 
     pthread_mutex_lock(&globals->js_mutex);
-    JS_UpdateStackTop(JS_GetRuntime(context));
+    update_stack_top(globals, JS_GetRuntime(context));
     if (handle < 0 || (uint64_t) handle >= cvector_size(globals->evaluate_result_promises) ||
         !globals->evaluate_result_active[handle]) {
         jni_throw_qjs_exception(env, "Invalid evaluation handle: %ld", handle);
@@ -1225,7 +1233,7 @@ Java_com_dokar_quickjs_QuickJs_getEvaluateResult(JNIEnv *env,
 
     pthread_mutex_lock(&globals->js_mutex);
 
-    JS_UpdateStackTop(runtime);
+    update_stack_top(globals, runtime);
 
     JSValue result_promise = globals->evaluate_result_promises[handle];
     if (JS_IsUndefined(result_promise)) {

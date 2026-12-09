@@ -63,6 +63,11 @@ typedef struct {
      */
     cvector_vector_type(uint8_t)evaluate_result_active;
     /**
+     * Nesting depth of running host calls. While non-zero, the calling script is still on the
+     * stack and the stack top must not be moved.
+     */
+    int host_call_depth;
+    /**
      * The mutex which is used to protect the JS stack in a multi-threaded environment.
      * Scopes with a JS_UpdateStackTop() call are required to be locked.
      */

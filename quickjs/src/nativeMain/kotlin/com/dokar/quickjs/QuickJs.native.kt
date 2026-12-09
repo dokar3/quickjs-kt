@@ -18,6 +18,7 @@ import com.dokar.quickjs.bridge.objectHandleToStableRef
 import com.dokar.quickjs.bridge.resolveModuleGraph
 import com.dokar.quickjs.bridge.installModuleLoader
 import com.dokar.quickjs.bridge.installPromiseRejectionHandler
+import com.dokar.quickjs.bridge.updateStackTop
 import com.dokar.quickjs.converter.TypeConverter
 import com.dokar.quickjs.converter.TypeConverters
 import com.dokar.quickjs.converter.castValueOr
@@ -225,7 +226,6 @@ actual class QuickJs private constructor(
             withJsLockSync {
                 ensureNotClosed()
                 field = value
-                JS_UpdateStackTop(runtime)
                 JS_SetMemoryLimit(runtime, value.toULong())
             }
         }
@@ -235,7 +235,6 @@ actual class QuickJs private constructor(
             withJsLockSync {
                 ensureNotClosed()
                 field = value
-                JS_UpdateStackTop(runtime)
                 JS_SetMaxStackSize(runtime, value.toULong())
             }
         }
@@ -243,7 +242,6 @@ actual class QuickJs private constructor(
     actual val memoryUsage: MemoryUsage
         get() = withJsLockSync {
             ensureNotClosed()
-            JS_UpdateStackTop(runtime)
             runtime.ktMemoryUsage()
         }
 
@@ -261,7 +259,7 @@ actual class QuickJs private constructor(
     actual fun <T> withNativeContext(block: (QuickJsNativeContext) -> T): T {
         return withJsLockSync {
             ensureNotClosed()
-            JS_UpdateStackTop(runtime)
+            updateStackTop(runtime, insideHostCall)
             block(
                 QuickJsNativeContext(
                     contextAddress = context.toLong(),
@@ -369,7 +367,7 @@ actual class QuickJs private constructor(
     actual fun addModule(name: String, code: String) {
         withJsLockSync {
             ensureNotClosed()
-            modules.add(context.compile(code = code, filename = name, asModule = true))
+            modules.add(context.compile(code = code, filename = name, asModule = true, insideHostCall))
         }
     }
 
@@ -388,7 +386,7 @@ actual class QuickJs private constructor(
     ): ByteArray {
         return withJsLockSync {
             ensureNotClosed()
-            return context.compile(code = code, filename = filename, asModule = asModule)
+            return context.compile(code = code, filename = filename, asModule = asModule, insideHostCall)
         }
     }
 
@@ -400,7 +398,7 @@ actual class QuickJs private constructor(
         val names = linkedSetOf<String>()
         resolvingModuleNames = names
         try {
-            names += graphContext.resolveModuleGraph(entryBytecode)
+            names += graphContext.resolveModuleGraph(entryBytecode, insideHostCall)
             names
         } finally {
             resolvingModuleNames = null
@@ -456,7 +454,6 @@ actual class QuickJs private constructor(
     actual fun gc() {
         withJsLockSync {
             ensureNotClosed()
-            JS_UpdateStackTop(runtime)
             JS_RunGC(runtime)
         }
     }
@@ -717,6 +714,8 @@ actual class QuickJs private constructor(
         qjs_free_value(ctx, result)
         return JsException()
     }
+
+    private val insideHostCall: Boolean get() = isInBindingCallback(this)
 
     private inline fun <T> withJsLockSync(block: () -> T): T {
         if (isInBindingCallback(this)) return block()

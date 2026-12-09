@@ -47,14 +47,15 @@ private fun ByteArray.toBytecodeBuffer(): CValues<UByteVar> =
 internal fun CPointer<JSContext>.compile(
     code: String,
     filename: String,
-    asModule: Boolean
+    asModule: Boolean,
+    insideHostCall: Boolean,
 ): ByteArray {
     var evalFlags = JS_EVAL_FLAG_COMPILE_ONLY or JS_EVAL_FLAG_ASYNC
     if (asModule) {
         evalFlags = evalFlags or JS_EVAL_TYPE_MODULE
     }
     val cStr = code.cstr
-    JS_UpdateStackTop(JS_GetRuntime(this))
+    updateStackTop(JS_GetRuntime(this), insideHostCall)
     val result = qjs_eval(
         ctx = this,
         input = cStr,
@@ -79,9 +80,12 @@ internal fun CPointer<JSContext>.compile(
  */
 @OptIn(ExperimentalForeignApi::class)
 @Throws(QuickJsException::class)
-internal fun CPointer<JSContext>.resolveModuleGraph(bytecode: ByteArray): String = memScoped {
+internal fun CPointer<JSContext>.resolveModuleGraph(
+    bytecode: ByteArray,
+    insideHostCall: Boolean,
+): String = memScoped {
     val buffer = bytecode.toBytecodeBuffer()
-    JS_UpdateStackTop(JS_GetRuntime(this@resolveModuleGraph))
+    updateStackTop(JS_GetRuntime(this@resolveModuleGraph), insideHostCall)
     val entry = qjs_read_object(
         ctx = this@resolveModuleGraph,
         buf = buffer,
