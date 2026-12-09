@@ -173,6 +173,48 @@ class AsyncErrorHandlingTest {
     }
 
     @Test
+    fun unconvertibleResultInAsyncFunc() = runTest {
+        quickJs {
+            asyncFunction("fetch") { listOf(Any()) }
+
+            val result = evaluate<String>(
+                """
+                    let result = null;
+                    try {
+                        await fetch()
+                    } catch(e) {
+                        result = e.message;
+                    }
+                    result;
+                """.trimIndent()
+            )
+            assertContains(result, "Cannot convert")
+        }
+    }
+
+    @Test
+    fun resultOverMemoryLimitInAsyncFunc() = runTest {
+        quickJs {
+            memoryLimit = 1024 * 1024L
+            val large = "a".repeat(2 * 1024 * 1024)
+            asyncFunction("fetch") { large }
+
+            val result = evaluate<String>(
+                """
+                    let result = null;
+                    try {
+                        await fetch()
+                    } catch(e) {
+                        result = e.message;
+                    }
+                    result;
+                """.trimIndent()
+            )
+            assertContains(result, "out of memory")
+        }
+    }
+
+    @Test
     fun evaluateAfterUnhandledAsyncRejection() = runTest {
         quickJs(Dispatchers.Default) {
             asyncFunction("alwaysFails") { error("Expected rejection") }

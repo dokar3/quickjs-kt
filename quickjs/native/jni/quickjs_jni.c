@@ -1032,6 +1032,11 @@ Java_com_dokar_quickjs_QuickJs_invokeJsFunction(JNIEnv *env,
             }
             (*env)->DeleteLocalRef(env, element);
 
+            // Throw the pending JS error to the caller, or the next JS call would fail with it
+            if (!(*env)->ExceptionCheck(env)) {
+                check_js_context_exception(env, context);
+            }
+
             pthread_mutex_unlock(&globals->js_mutex);
 
             return;
