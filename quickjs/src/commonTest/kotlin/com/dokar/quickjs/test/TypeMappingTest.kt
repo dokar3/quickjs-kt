@@ -162,6 +162,30 @@ class TypeMappingTest {
     }
 
     @Test
+    fun jsArrayWithThrowingLength() = runTest {
+        quickJs {
+            assertFailsWith<QuickJsException> {
+                evaluate<Any?>(
+                    "new Proxy([], { get(t, k) { if (k === 'length') throw new Error('no length'); return t[k]; } })"
+                )
+            }.also {
+                assertContains(it.message!!, "no length")
+            }
+        }
+    }
+
+    @Test
+    fun jsArrayWithInvalidLength() = runTest {
+        quickJs {
+            assertFailsWith<QuickJsException> {
+                evaluate<Any?>("new Proxy([], { get: (t, k) => k === 'length' ? 2 ** 32 + 1 : t[k] })")
+            }.also {
+                assertContains(it.message!!, "Invalid array length")
+            }
+        }
+    }
+
+    @Test
     fun jsPassesSets() = runTest {
         quickJs {
             function("sets") {

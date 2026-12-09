@@ -281,8 +281,16 @@ private fun jsArrayToKtList(
     array: CValue<QJSValue>
 ): List<Any?> = memScoped {
     val length = alloc<int64_tVar>()
-    qjs_get_property_str(context, array, "length").use(context) {
-        qjs_to_int64(context, length.ptr, this)
+    val hasLength = qjs_get_property_str(context, array, "length").use(context) {
+        qjs_is_exception(this) != 1 && qjs_to_int64(context, length.ptr, this) == 0
+    }
+    if (!hasLength) {
+        // A Proxy of an array can throw from its length
+        checkContextException(context)
+        qjsError("Cannot read the length of the array.")
+    }
+    if (length.value !in 0..Int.MAX_VALUE) {
+        qjsError("Invalid array length: ${length.value}")
     }
 
     List(length.value.toInt()) {
