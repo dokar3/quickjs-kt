@@ -673,8 +673,17 @@ actual class QuickJs private constructor(
                 }
                 throw e
             } finally {
-                interruptOnCancel.complete()
-                resetInterruptState(0L)
+                // The flags are reset with the engine in hand, and the stack limit is restored
+                // first when an interrupt has fired: an interrupt sets the limit to 1 byte
+                withContext(NonCancellable) {
+                    jsMutex.withLock {
+                        // Not before the engine is in hand: until then, cancelling the caller
+                        // must go on interrupting a script that a host function still runs
+                        interruptOnCancel.complete()
+                        if (!isClosed && wasInterrupted()) clearInterruptedRuntime()
+                        resetInterruptState(0L)
+                    }
+                }
             }
         }
     }
