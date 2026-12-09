@@ -286,6 +286,10 @@ static inline QJSValue qjs_new_array_buffer(
     return qjs_wrap(JS_NewArrayBuffer(ctx, buf, len, free_func, opaque, is_shared));
 }
 
+static inline QJSValue qjs_new_array_buffer_copy(JSContext *ctx, const uint8_t *buf, size_t len) {
+    return qjs_wrap(JS_NewArrayBufferCopy(ctx, buf, len));
+}
+
 static inline QJSValue qjs_new_big_int64(JSContext *ctx, int64_t v) {
     return qjs_wrap(JS_NewBigInt64(ctx, v));
 }

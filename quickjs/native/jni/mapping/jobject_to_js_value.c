@@ -606,31 +606,22 @@ JSValue java_map_to_js_object(JNIEnv *env, JSContext *context,
     return js_object;
 }
 
-void js_free_array_buffer(JSRuntime *runtime, void *opaque, void *ptr) {
-    free(ptr);
-}
-
 JSValue byte_array_to_js_byte_array(JNIEnv *env, JSContext *context, jobject value,
                                     const char *array_constructor_name) {
     size_t size = (*env)->GetArrayLength(env, value);
     jbyte *bytes = (*env)->GetByteArrayElements(env, value, NULL);
     if (bytes == NULL) {
-        return JS_EXCEPTION;
-    }
-    size_t alloc_size = size > 0 ? size : 1;
-    uint8_t *c_buffer = malloc(alloc_size);
-    if (c_buffer == NULL) {
-        (*env)->ReleaseByteArrayElements(env, value, bytes, JNI_ABORT);
+        // The VM has raised OutOfMemoryError
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+        }
         return JS_ThrowOutOfMemory(context);
     }
-    if (size > 0) {
-        memcpy(c_buffer, bytes, size);
-    }
+    // The engine copies the bytes, so the runtime's memory limit counts them
+    JSValue array_buffer = JS_NewArrayBufferCopy(context, (const uint8_t *) bytes, size);
+    // Nothing was written, so nothing is copied back
     (*env)->ReleaseByteArrayElements(env, value, bytes, JNI_ABORT);
-    JSValue array_buffer = JS_NewArrayBuffer(context, c_buffer, size,
-                                             js_free_array_buffer, NULL, 0);
     if (JS_IsException(array_buffer)) {
-        free(c_buffer);
         return JS_EXCEPTION;
     }
     int argc = 1;
