@@ -23,7 +23,6 @@ import kotlinx.cinterop.ptr
 import kotlinx.cinterop.readBytes
 import kotlinx.cinterop.value
 import platform.posix.double_tVar
-import platform.posix.int32_tVar
 import platform.posix.int64_tVar
 import platform.posix.size_tVar
 import platform.posix.uint32_tVar
@@ -66,12 +65,10 @@ import quickjs.qjs_is_error
 import quickjs.qjs_is_exception
 import quickjs.qjs_is_function
 import quickjs.qjs_is_string
-import quickjs.qjs_is_undefined
 import quickjs.qjs_json_stringify
 import quickjs.qjs_to_bool
 import quickjs.qjs_to_c_string_len
 import quickjs.qjs_to_float64
-import quickjs.qjs_to_int32
 import quickjs.qjs_to_int64
 import quickjs.qjs_value_is_nan
 import quickjs.qjs_write_object
@@ -182,54 +179,18 @@ internal fun jsErrorToKtError(context: CPointer<JSContext>, error: CValue<QJSVal
         ?: return QuickJsException(error.toKtString(context) ?: "<NULL>")
     val message = qjs_get_property_str(context, error, "message")
         .use(context) { toKtString(context) }
-    val stackValue = qjs_get_property_str(context, error, "stack")
-    val stack = when {
-        qjs_is_undefined(stackValue) == 1 -> {
-            qjs_free_value(context, stackValue)
-            null
-        }
+    val stack = qjs_get_property_str(context, error, "stack").use(context) {
+        when {
+            qjs_is_exception(this) == 1 -> {
+                qjs_free_value(context, qjs_get_exception(context))
+                null
+            }
 
-        qjs_is_string(stackValue) == 1 -> stackValue.use(context) { toKtString(context) }
-        // Fallback for array-shaped custom stacks
-        else -> stackValue.use(context) { joinStackFrames(context, this) }
+            qjs_is_string(this) == 1 -> toKtString(context)
+            else -> null
+        }
     }
     return newKtError(name, message, stack)
-}
-
-private const val MAX_JOINED_STACK_LINES = 4096
-private const val MAX_JOINED_STACK_LENGTH = 1024 * 1024
-
-@OptIn(ExperimentalForeignApi::class)
-private fun joinStackFrames(context: CPointer<JSContext>, stack: CValue<QJSValue>): String? {
-    val frameCount = qjs_get_property_str(context, stack, "length").use(context) {
-        if (JsValueGetNormTag(this) == JS_TAG_INT) {
-            memScoped {
-                val count = alloc<int32_tVar>()
-                qjs_to_int32(context, count.ptr, this@use)
-                count.value
-            }
-        } else {
-            // A Proxy of an array can throw here
-            qjs_free_value(context, qjs_get_exception(context))
-            null
-        }
-    } ?: return null
-    val frames = ArrayList<String>()
-    var length = 0
-    for (index in 0 until minOf(frameCount, MAX_JOINED_STACK_LINES)) {
-        val frame = qjs_get_property_uint32(context, stack, index.toUInt())
-            .use(context) { toKtString(context) }
-        if (frame == null) {
-            // No text (a Symbol for instance): its error is not the one being read
-            qjs_free_value(context, qjs_get_exception(context))
-            continue
-        }
-        // This line and the ones after it are left out
-        if (length + frame.length > MAX_JOINED_STACK_LENGTH) break
-        frames += frame
-        length += frame.length + 1
-    }
-    return frames.joinToString("\n").takeIf { it.isNotEmpty() }
 }
 
 private fun newKtError(name: String, message: String?, stack: String?): Throwable {

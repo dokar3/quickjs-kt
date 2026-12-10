@@ -2,118 +2,6 @@
 #include <stdint.h>
 #include <string.h>
 #include "js_value_util.h"
-#include "log_util.h"
-
-// js_array_join() copies outside the runtime's memory limit, so it joins no more than this
-#define JS_ARRAY_JOIN_MAX_ELEMENTS 4096
-#define JS_ARRAY_JOIN_MAX_BYTES (1024 * 1024)
-
-char *js_array_join(JSContext *context, JSValue array, const char *separator) {
-    if (!JS_IsArray(context, array) || separator == NULL) {
-        return NULL;
-    }
-
-    JSValue js_len = JS_GetPropertyStr(context, array, "length");
-    int64_t length;
-    int no_length = JS_IsException(js_len) || JS_ToInt64(context, &length, js_len) < 0;
-    JS_FreeValue(context, js_len);
-    if (no_length) {
-        // A Proxy of an array can throw here
-        JS_FreeValue(context, JS_GetException(context));
-        return NULL;
-    }
-
-    if (length < 0) {
-        fprintf(stderr, "Failed to get array length\n");
-        return NULL;
-    }
-    if (length > JS_ARRAY_JOIN_MAX_ELEMENTS) {
-        length = JS_ARRAY_JOIN_MAX_ELEMENTS;
-    }
-
-    if (length == 0) {
-        char *str = malloc(1);
-        str[0] = '\0';
-        return str;
-    }
-
-    char **parts = malloc(sizeof(char *) * length);
-    if (parts == NULL) {
-        fprintf(stderr, "Memory allocation failed\n");
-        return NULL;
-    }
-
-    size_t separator_len = strlen(separator);
-    size_t total_len = 0;
-
-    for (int i = 0; i < length; i++) {
-        JSValue element = JS_GetPropertyUint32(context, array, i);
-        size_t len = 0;
-        const char *line = JS_ToCStringLen(context, &len, element);
-        if (line == NULL) {
-            JS_FreeValue(context, JS_GetException(context));
-            len = 0;
-        }
-        if (total_len + len > JS_ARRAY_JOIN_MAX_BYTES) {
-            // This line and the ones after it are left out
-            if (line != NULL) {
-                JS_FreeCString(context, line);
-            }
-            JS_FreeValue(context, element);
-            length = i;
-            break;
-        }
-        parts[i] = malloc(len + 1);
-        if (parts[i] == NULL) {
-            if (line != NULL) {
-                JS_FreeCString(context, line);
-            }
-            JS_FreeValue(context, element);
-            for (int j = 0; j < i; j++) {
-                free(parts[j]);
-            }
-            free(parts);
-            return NULL;
-        }
-        if (line != NULL) {
-            memcpy(parts[i], line, len + 1);
-            JS_FreeCString(context, line);
-        } else {
-            parts[i][0] = '\0';
-        }
-        JS_FreeValue(context, element);
-        total_len += len;
-        if (i != length - 1) {
-            total_len += separator_len;
-        }
-    }
-
-    char *result = (char *) malloc(total_len + 1);
-    if (result == NULL) {
-        fprintf(stderr, "Memory allocation failed\n");
-        for (int i = 0; i < length; ++i) {
-            free(parts[i]);
-        }
-        free(parts);
-        return NULL;
-    }
-
-    size_t position = 0;
-    for (int i = 0; i < length; ++i) {
-        strcpy(result + position, parts[i]);
-        position += strlen(parts[i]);
-        if (i != length - 1) {
-            strcpy(result + position, separator);
-            position += separator_len;
-        }
-        free(parts[i]);
-    }
-    free(parts);
-
-    result[position] = '\0';
-
-    return result;
-}
 
 char *js_error_message_join(const char *name,
                             size_t name_length,
@@ -259,11 +147,7 @@ void js_error_stack(JSContext *context, JSValue error, char **out) {
         return;
     }
 
-    // Older QuickJS builds expose the stack as an array of frames. One that cannot be joined is
-    // left out: as a string the engine would join it without the limits
-    if (JS_IsArray(context, stack)) {
-        *out = js_array_join(context, stack, "\n");
-    } else if (!JS_IsUndefined(stack) && !JS_IsNull(stack)) {
+    if (JS_IsString(stack)) {
         const char *str = JS_ToCString(context, stack);
         if (str != NULL) {
             char *copy = malloc(strlen(str) + 1);
