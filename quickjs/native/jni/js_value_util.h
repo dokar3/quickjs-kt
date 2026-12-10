@@ -4,13 +4,6 @@
 #include "quickjs.h"
 
 /**
- * Join array to string.
- *
- * @return NULL if failed to join, when successful, free() is required.
- */
-char *js_array_join(JSContext *context, JSValue array, const char *separator);
-
-/**
  * Join an error name, message, and optional stack using explicit byte lengths.
  *
  * @param include_name Whether to prepend the name and a colon.
