@@ -12,6 +12,7 @@ import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
 
 /**
  * Verifies that valid Unicode survives every bridge path between Kotlin and QuickJS.
@@ -114,5 +115,44 @@ class UnicodeStringTest {
         assertEquals(unicodeText, result)
         assertEquals(listOf(moduleName), loaded)
         assertEquals(listOf(moduleName), compiled)
+    }
+
+    /** A zero character, and lone surrogates beside characters of every UTF-8 length. */
+    private val unitTexts = listOf("a\u0000b", "é€😀\uD83D", "\uDE00a")
+
+    private fun units(text: String) = text.map { it.code }
+
+    private fun fromUnits(text: String) = "String.fromCharCode(${units(text).joinToString()})"
+
+    /** Verifies that text from JavaScript keeps every UTF-16 unit. */
+    @Test
+    fun javaScriptTextKeepsZeroCharactersAndLoneSurrogates() = runTest {
+        quickJs {
+            for (text in unitTexts) {
+                assertEquals(units(text), units(evaluate<String>(fromUnits(text))))
+
+                val error = assertFailsWith<QuickJsException> {
+                    evaluate<Any?>("throw new Error(${fromUnits(text)})")
+                }
+                assertContains(error.message.orEmpty(), text)
+            }
+        }
+    }
+
+    /** Verifies that text from Kotlin keeps every UTF-16 unit. */
+    @Test
+    fun kotlinTextKeepsZeroCharactersAndLoneSurrogates() = runTest {
+        quickJs {
+            var text = ""
+            function("give") { text }
+            function("fail") { error(text) }
+
+            for (sample in unitTexts) {
+                text = sample
+                val expected = fromUnits(sample)
+                assertTrue(evaluate<Boolean>("give() === $expected"))
+                assertTrue(evaluate<Boolean>("try { fail() } catch (e) { e.message === $expected }"))
+            }
+        }
     }
 }

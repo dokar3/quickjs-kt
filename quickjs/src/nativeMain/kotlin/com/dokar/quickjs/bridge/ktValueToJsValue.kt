@@ -9,6 +9,7 @@ import kotlinx.cinterop.CValue
 import kotlinx.cinterop.CValues
 import kotlinx.cinterop.CValuesRef
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.convert
 import kotlinx.cinterop.cstr
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.reinterpret
@@ -37,6 +38,7 @@ import quickjs.qjs_new_int32
 import quickjs.qjs_new_int64
 import quickjs.qjs_new_object
 import quickjs.qjs_new_string
+import quickjs.qjs_new_string_len
 import quickjs.qjs_set_property_str
 import quickjs.qjs_set_property_uint32
 import kotlin.experimental.ExperimentalNativeApi
@@ -57,7 +59,7 @@ internal fun <T : Any?> T.toJsValue(
         is Long -> qjs_new_int64(context, value)
         is Float -> qjs_new_float64(context, value.toDouble())
         is Double -> qjs_new_float64(context, value)
-        is String -> qjs_new_string(context, value.cstr)
+        is String -> newJsString(context, value)
         is ByteArray -> ktByteArrayToJsInt8Array(context, value)
         is UByteArray -> ktUByteArrayToJsUint8Array(context, value)
         is Array<*> -> ktArrayToJsArray(context, value, visited ?: mutableSetOf())
@@ -68,6 +70,13 @@ internal fun <T : Any?> T.toJsValue(
         is Throwable -> ktErrorToJsError(context, value)
         else -> qjsError("Cannot convert kotlin type '${value::class.qualifiedName}' to a js value.")
     }
+}
+
+/** Makes a JS string of [text], passed by its length: it may hold zero characters. */
+@OptIn(ExperimentalForeignApi::class)
+private fun newJsString(context: CPointer<JSContext>, text: String): CValue<QJSValue> {
+    val utf8 = encodeForEngine(text)
+    return qjs_new_string_len(context, utf8.toCValues(), utf8.size.convert())
 }
 
 @OptIn(ExperimentalForeignApi::class, ExperimentalNativeApi::class)
@@ -81,7 +90,7 @@ internal fun ktErrorToJsError(context: CPointer<JSContext>, error: Throwable): C
 
     val ktMessage = error.message
     if (ktMessage != null) {
-        val message = qjs_new_string(context, ktMessage.cstr)
+        val message = newJsString(context, ktMessage)
         qjs_set_property_str(context, jsError, "message", message)
     }
 
