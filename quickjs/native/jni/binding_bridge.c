@@ -211,14 +211,10 @@ property_getter(JSContext *context, JSValueConst this_val, int argc, JSValueCons
         return JS_EXCEPTION;
     }
 
-    if (globals != NULL) {
-        globals->host_call_depth++;
-    }
+    enter_host_call(globals);
     JSValue result = jni_invoke_getter(
             context, call_host, object_handle, prop_name, prop_name_length);
-    if (globals != NULL) {
-        globals->host_call_depth--;
-    }
+    exit_host_call(globals);
 
     JS_FreeCString(context, prop_name);
 
@@ -247,14 +243,10 @@ property_setter(JSContext *context, JSValueConst this_val, int argc, JSValueCons
         return JS_EXCEPTION;
     }
 
-    if (globals != NULL) {
-        globals->host_call_depth++;
-    }
+    enter_host_call(globals);
     JSValue result = jni_invoke_setter(
             context, call_host, object_handle, prop_name, prop_name_length, argc, argv);
-    if (globals != NULL) {
-        globals->host_call_depth--;
-    }
+    exit_host_call(globals);
 
     JS_FreeCString(context, prop_name);
 
@@ -283,14 +275,10 @@ function_invoke(JSContext *context, JSValueConst this_val, int argc, JSValueCons
         return JS_EXCEPTION;
     }
 
-    if (globals != NULL) {
-        globals->host_call_depth++;
-    }
+    enter_host_call(globals);
     JSValue result = jni_invoke_function(
             context, call_host, object_handle, func_name, func_name_length, argc, argv);
-    if (globals != NULL) {
-        globals->host_call_depth--;
-    }
+    exit_host_call(globals);
 
     JS_FreeCString(context, func_name);
 
@@ -342,12 +330,12 @@ JSValue async_function_invoke(JSContext *context, JSValueConst this_val,
     int64_t reject_handle = add_js_function(globals, promise_functions[1]);
 
     // Call java function
-    globals->host_call_depth++;
+    enter_host_call(globals);
     JSValue result = jni_invoke_async_function(context, call_host, object_handle,
                                                function_name, function_name_length,
                                                resolve_handle, reject_handle,
                                                argc, argv);
-    globals->host_call_depth--;
+    exit_host_call(globals);
 
     JS_FreeCString(context, function_name);
 

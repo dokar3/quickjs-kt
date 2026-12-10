@@ -55,7 +55,7 @@ internal fun CPointer<JSContext>.compile(
         evalFlags = evalFlags or JS_EVAL_TYPE_MODULE
     }
     val cStr = code.cstr
-    updateStackTop(JS_GetRuntime(this), insideHostCall)
+    updateStackTopIfNotInHostCall(JS_GetRuntime(this), insideHostCall)
     val result = qjs_eval(
         ctx = this,
         input = cStr,
@@ -85,7 +85,7 @@ internal fun CPointer<JSContext>.resolveModuleGraph(
     insideHostCall: Boolean,
 ): String = memScoped {
     val buffer = bytecode.toBytecodeBuffer()
-    updateStackTop(JS_GetRuntime(this@resolveModuleGraph), insideHostCall)
+    updateStackTopIfNotInHostCall(JS_GetRuntime(this@resolveModuleGraph), insideHostCall)
     val entry = qjs_read_object(
         ctx = this@resolveModuleGraph,
         buf = buffer,
