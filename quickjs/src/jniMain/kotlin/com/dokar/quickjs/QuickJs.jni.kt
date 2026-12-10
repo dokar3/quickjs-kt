@@ -330,6 +330,7 @@ actual class QuickJs private constructor(
                 preloadedClasses,
                 moduleLoader != null,
             )
+            setMaxStackSize(runtime, globals, maxStackSize)
         } catch (error: Throwable) {
             close()
             throw error
