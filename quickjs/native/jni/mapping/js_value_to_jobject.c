@@ -167,14 +167,26 @@ jthrowable js_error_to_java_error(JNIEnv *env, JSContext *context, JSValue error
 }
 
 jobjectArray to_java_list(JNIEnv *env, JSContext *context, JSValue value) {
-    uint32_t len, i;
+    uint32_t i;
+    int64_t len = 0;
     JSValue js_arr_len = JS_GetPropertyStr(context, value, "length");
-    JS_ToUint32(context, &len, js_arr_len);
+    int no_length = JS_IsException(js_arr_len) || JS_ToInt64(context, &len, js_arr_len) < 0;
     JS_FreeValue(context, js_arr_len);
+    if (no_length) {
+        // A Proxy of an array can throw from its length
+        if (!check_js_context_exception(env, context)) {
+            jni_throw_qjs_exception(env, "Cannot read the length of the array.");
+        }
+        return NULL;
+    }
+    if (len < 0 || len > INT32_MAX) {
+        jni_throw_qjs_exception(env, "Invalid array length: %lld", (long long) len);
+        return NULL;
+    }
     // Create a new java list
     jclass array_list_cls = cls_array_list(env);
     jmethodID array_list_constructor = method_array_list_init_with_capacity(env);
-    jobject list = (*env)->NewObject(env, array_list_cls, array_list_constructor, len);
+    jobject list = (*env)->NewObject(env, array_list_cls, array_list_constructor, (jint) len);
     jmethodID list_add_method = method_list_add(env);
     // Convert items
     for (i = 0; i < len; i++) {
