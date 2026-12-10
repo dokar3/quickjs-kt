@@ -175,6 +175,18 @@ class EvalErrorsTest {
     }
 
     @Test
+    fun anonymousBindingExceptionCanBeCaughtByJavaScript() = runTest {
+        quickJs {
+            function("throwError") { throw object : RuntimeException("boom") {} }
+
+            assertEquals(
+                "boom",
+                evaluate<String>("try { throwError() } catch (e) { e.message }"),
+            )
+        }
+    }
+
+    @Test
     fun hostExceptionHasStringStackWhenCaughtInJavaScript() = runTest {
         quickJs {
             var caughtStackType: String? = null
