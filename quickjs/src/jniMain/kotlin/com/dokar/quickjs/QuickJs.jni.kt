@@ -154,7 +154,8 @@ suspend fun <T> QuickJs.evaluate(
  * - **Mutexes**:
  *   - [rootEvaluationMutex]: Serializes top-level evaluations while allowing nested calls in the same session.
  *   - [jsMutex]: Guards all native runtime/context access across threads (eval, microtasks, bindings, GC, close).
- *   - [jobsMutex]: Protects session state, active result handles, and tracked [asyncJobs].
+ *   - [jobsMutex]: Protects session state, active result handles, and tracked [asyncJobs]. Only ever taken
+ *     with `withLockSync`, and never held while a job is cancelled.
  *   - [interruptMutex]: Synchronizes native interrupt requests and polling independently of [jsMutex].
  * - **Sessions**: [EvaluationSession] scopes an evaluation tree (root eval + child evals triggered by async bindings),
  *   tracking active evaluations, unhandled promise rejections, and background coroutine cancellation.
@@ -245,6 +246,10 @@ actual class QuickJs private constructor(
     private val rootEvaluationMutex = Mutex()
     private val runtimeProgress = MutableStateFlow(0L)
 
+    /**
+     * Only ever take this with `withLockSync`, never the suspending `withLock`: a suspended waiter
+     * that needs the engine's thread to resume would block a `withLockSync` on that thread for good.
+     */
     private val jobsMutex = Mutex()
     private val asyncJobs = mutableListOf<AsyncJob>()
     private val unreleasedAsyncHandles = mutableListOf<Long>()
@@ -549,7 +554,7 @@ actual class QuickJs private constructor(
                     globals = globals,
                     handle = handle,
                 )
-                jobsMutex.withLock {
+                jobsMutex.withLockSync {
                     if (isClosed) throw CancellationException("Already closed.")
                     val rejection = session.unhandledRejections.remove(evaluation.promiseId)
                     if (evaluation.exception == null) evaluation.exception = rejection
@@ -578,7 +583,7 @@ actual class QuickJs private constructor(
             val clearJobs = isRoot && pollInterrupt()
             if (handle != null || isRoot) {
                 withContext(NonCancellable) {
-                    val jobsToCancel = jobsMutex.withLock {
+                    val jobsToCancel = jobsMutex.withLockSync {
                         if (handle != null) {
                             session.evaluations.remove(evaluation.promiseId)
                             activeEvaluateResults.remove(handle)
@@ -591,7 +596,7 @@ actual class QuickJs private constructor(
                         }
                     }
                     jobsToCancel.forEach { it.cancel() }
-                    val handlesToRelease = jobsMutex.withLock {
+                    val handlesToRelease = jobsMutex.withLockSync {
                         if (unreleasedAsyncHandles.isEmpty()) {
                             null
                         } else {
@@ -642,6 +647,8 @@ actual class QuickJs private constructor(
             activeEvaluateResults.clear()
             jobs
         }
+        // Not under the lock: a job that ends at once runs its completion handler here, and that
+        // handler takes the lock
         jobsToCancel.forEach { it.cancel() }
         var nativeCleanupError: Throwable? = null
         jsMutex.withLockSync {
@@ -738,7 +745,7 @@ actual class QuickJs private constructor(
             val interrupted = pollInterrupt()
             var hasUnhandledException = false
             val activeJobs = if (isRoot) {
-                jobsMutex.withLock {
+                jobsMutex.withLockSync {
                     hasUnhandledException = evaluation.exception != null ||
                             session.unhandledRejections.isNotEmpty()
                     asyncJobs.filter { it.session === session && it.job.isActive }

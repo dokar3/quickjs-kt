@@ -99,7 +99,8 @@ import kotlin.reflect.typeOf
  * - **Mutexes**:
  *   - [rootEvaluationMutex]: Serializes top-level evaluations while allowing nested calls in the same session.
  *   - [jsMutex]: Guards all native runtime/context access across threads (eval, microtasks, bindings, GC, close).
- *   - [jobsMutex]: Protects session state, active promises, and tracked [asyncJobs].
+ *   - [jobsMutex]: Protects session state, active promises, and tracked [asyncJobs]. Only ever taken
+ *     with `withLockSync`, and never held while a job is cancelled.
  *   - [interruptMutex]: Synchronizes native interrupt requests and polling independently of [jsMutex].
  * - **Sessions**: [EvaluationSession] scopes an evaluation tree (root eval + child evals triggered by async bindings),
  *   tracking active evaluations, unhandled promise rejections, and background coroutine cancellation.
@@ -193,6 +194,10 @@ actual class QuickJs private constructor(
     internal var moduleLoadFailureVersion = 0L
         private set
 
+    /**
+     * Only ever take this with `withLockSync`, never the suspending `withLock`: a suspended waiter
+     * that needs the engine's thread to resume would block a `withLockSync` on that thread for good.
+     */
     private val jobsMutex = Mutex()
     private val asyncJobs = mutableListOf<AsyncJob>()
     private val activePromiseFuncs = mutableSetOf<AsyncPromiseFuncs>()
@@ -480,6 +485,8 @@ actual class QuickJs private constructor(
             unreleasedPromiseFuncs.clear()
             Triple(jobs, promises, funcs)
         }
+        // Not under the lock: a job that ends at once runs its completion handler here, and that
+        // handler takes the lock
         jobsToCancel.forEach { it.cancel() }
         signalRuntimeProgress()
         var nativeCleanupError: Throwable? = null
@@ -750,7 +757,7 @@ actual class QuickJs private constructor(
                 resultPromise = promise
                 val state = EvaluationState(promiseId = promise.identity)
                 evaluation = state
-                jobsMutex.withLock {
+                jobsMutex.withLockSync {
                     if (isClosed) {
                         promise.free(context)
                         resultPromise = null
@@ -778,10 +785,9 @@ actual class QuickJs private constructor(
             val clearJobs = isRoot && pollInterrupt()
             if (promise != null || isRoot) {
                 withContext(NonCancellable) {
-                    val jobsToCancel = jobsMutex.withLock {
+                    val jobsToCancel = jobsMutex.withLockSync {
                         if (promise != null) {
                             evaluation?.let { session.evaluations.remove(it.promiseId) }
-                            activePromises.remove(promise)
                         }
                         if (isRoot) {
                             asyncJobs.filter { it.session === session && it.job.isActive }
@@ -791,7 +797,7 @@ actual class QuickJs private constructor(
                         }
                     }
                     jobsToCancel.forEach { it.cancel() }
-                    val funcsToRelease = jobsMutex.withLock {
+                    val funcsToRelease = jobsMutex.withLockSync {
                         if (unreleasedPromiseFuncs.isEmpty()) {
                             emptyList()
                         } else {
@@ -800,9 +806,13 @@ actual class QuickJs private constructor(
                     }
                     if (promise != null || clearJobs || funcsToRelease.isNotEmpty()) {
                         jsMutex.withLock {
+                            // Whoever takes the promise out of activePromises frees it: this
+                            // evaluation or close(). So it is taken out with the engine in hand
+                            val mine = promise != null &&
+                                    jobsMutex.withLockSync { activePromises.remove(promise) }
+                            if (mine) promise?.free(context)
                             if (!isClosed) {
                                 qjs_free_value(context, qjs_get_exception(context))
-                                promise?.free(context)
                                 for (funcs in funcsToRelease) {
                                     releasePromiseFuncs(funcs)
                                 }
@@ -857,7 +867,7 @@ actual class QuickJs private constructor(
             val interrupted = pollInterrupt()
             var hasUnhandledException = false
             val activeJobs = if (isRoot) {
-                jobsMutex.withLock {
+                jobsMutex.withLockSync {
                     hasUnhandledException = evaluation.exception != null ||
                             session.unhandledRejections.isNotEmpty()
                     asyncJobs.filter { it.session === session && it.job.isActive }

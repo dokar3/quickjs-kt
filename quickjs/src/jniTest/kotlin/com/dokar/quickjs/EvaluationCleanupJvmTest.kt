@@ -1,16 +1,16 @@
 package com.dokar.quickjs
 
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class EvaluationCleanupJvmTest {
@@ -18,28 +18,14 @@ class EvaluationCleanupJvmTest {
     fun cancelledEvaluationReleasesResultHandleBeforeRegistration() = runTest {
         val quickJs = QuickJs.create(StandardTestDispatcher(testScheduler))
         try {
-            val mutexLocked = CompletableDeferred<Unit>()
-            val releaseMutex = CompletableDeferred<Unit>()
-            val mutexHolder = launch {
-                quickJs.jobsMutex().withLock {
-                    mutexLocked.complete(Unit)
-                    releaseMutex.await()
-                }
-            }
-            mutexLocked.await()
-
             val cancelledEvaluation = launch {
                 quickJs.evaluate<Any?>("await new Promise(() => {})")
             }
+            // Cancelled while it waits for the lock to register its result
+            val released = quickJs.holdJobsMutex(whileHeld = { cancelledEvaluation.cancel() })
             runCurrent()
-            assertFalse(cancelledEvaluation.isCompleted)
+            assertTrue(released.get(), "The evaluation did not wait for the lock")
 
-            cancelledEvaluation.cancel()
-            runCurrent()
-            assertFalse(cancelledEvaluation.isCompleted)
-
-            releaseMutex.complete(Unit)
-            mutexHolder.join()
             cancelledEvaluation.join()
 
             val nextEvaluation = launch {
@@ -65,28 +51,35 @@ class EvaluationCleanupJvmTest {
             runCurrent()
             assertEquals(1, quickJs.activeEvaluateResults().size)
 
-            val mutexLocked = CompletableDeferred<Unit>()
-            val releaseMutex = CompletableDeferred<Unit>()
-            val mutexHolder = launch {
-                quickJs.jobsMutex().withLock {
-                    mutexLocked.complete(Unit)
-                    releaseMutex.await()
-                }
-            }
-            mutexLocked.await()
-
+            val released = quickJs.holdJobsMutex()
             evaluation.cancel()
             runCurrent()
-            assertFalse(evaluation.isCompleted)
+            assertTrue(released.get(), "The clean-up did not wait for the lock")
 
-            releaseMutex.complete(Unit)
-            mutexHolder.join()
             evaluation.join()
 
             assertEquals(0, quickJs.activeEvaluateResults().size)
         } finally {
             quickJs.close()
         }
+    }
+
+    /**
+     * Holds the lock on the jobs for a while and lets go on another thread: a thread that waits
+     * for this lock is kept by the wait. The result tells whether the lock has been let go.
+     */
+    private fun QuickJs.holdJobsMutex(whileHeld: () -> Unit = {}): AtomicBoolean {
+        val mutex = jobsMutex()
+        val released = AtomicBoolean(false)
+        assertTrue(mutex.tryLock())
+        thread {
+            Thread.sleep(200)
+            whileHeld()
+            Thread.sleep(200)
+            released.set(true)
+            mutex.unlock()
+        }
+        return released
     }
 
     private fun QuickJs.jobsMutex(): Mutex {
