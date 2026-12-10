@@ -1,11 +1,13 @@
 package com.dokar.quickjs
 
+import com.dokar.quickjs.binding.function
+import com.dokar.quickjs.util.PlatformLock
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlin.test.Test
@@ -18,13 +20,17 @@ class EvaluationCleanupJvmTest {
     fun cancelledEvaluationReleasesResultHandleBeforeRegistration() = runTest {
         val quickJs = QuickJs.create(StandardTestDispatcher(testScheduler))
         try {
-            val cancelledEvaluation = launch {
-                quickJs.evaluate<Any?>("await new Promise(() => {})")
+            var released: AtomicBoolean? = null
+            lateinit var cancelledEvaluation: kotlinx.coroutines.Job
+            quickJs.function("holdBeforeRegister") {
+                // Hold jobsLock once evalBlock() is running so cancellation hits registration.
+                released = quickJs.holdJobsLock(whileHeld = { cancelledEvaluation.cancel() })
             }
-            // Cancelled while it waits for the lock to register its result
-            val released = quickJs.holdJobsMutex(whileHeld = { cancelledEvaluation.cancel() })
+            cancelledEvaluation = launch {
+                quickJs.evaluate<Any?>("holdBeforeRegister(); await new Promise(() => {})")
+            }
             runCurrent()
-            assertTrue(released.get(), "The evaluation did not wait for the lock")
+            assertTrue(released?.get() == true, "The evaluation did not wait for the lock")
 
             cancelledEvaluation.join()
 
@@ -42,7 +48,7 @@ class EvaluationCleanupJvmTest {
     }
 
     @Test
-    fun cancelledEvaluationReleasesResultHandleWhenJobsMutexIsContended() = runTest {
+    fun cancelledEvaluationReleasesResultHandleWhenJobsLockIsContended() = runTest {
         val quickJs = QuickJs.create(StandardTestDispatcher(testScheduler))
         try {
             val evaluation = launch {
@@ -51,7 +57,7 @@ class EvaluationCleanupJvmTest {
             runCurrent()
             assertEquals(1, quickJs.activeEvaluateResults().size)
 
-            val released = quickJs.holdJobsMutex()
+            val released = quickJs.holdJobsLock()
             evaluation.cancel()
             runCurrent()
             assertTrue(released.get(), "The clean-up did not wait for the lock")
@@ -68,24 +74,30 @@ class EvaluationCleanupJvmTest {
      * Holds the lock on the jobs for a while and lets go on another thread: a thread that waits
      * for this lock is kept by the wait. The result tells whether the lock has been let go.
      */
-    private fun QuickJs.holdJobsMutex(whileHeld: () -> Unit = {}): AtomicBoolean {
-        val mutex = jobsMutex()
+    private fun QuickJs.holdJobsLock(whileHeld: () -> Unit = {}): AtomicBoolean {
+        val lock = jobsLock()
+        val acquired = CountDownLatch(1)
         val released = AtomicBoolean(false)
-        assertTrue(mutex.tryLock())
         thread {
-            Thread.sleep(200)
-            whileHeld()
-            Thread.sleep(200)
-            released.set(true)
-            mutex.unlock()
+            lock.lock()
+            try {
+                acquired.countDown()
+                Thread.sleep(200)
+                whileHeld()
+                Thread.sleep(200)
+                released.set(true)
+            } finally {
+                lock.unlock()
+            }
         }
+        acquired.await()
         return released
     }
 
-    private fun QuickJs.jobsMutex(): Mutex {
-        return javaClass.getDeclaredField("jobsMutex").let { field ->
+    private fun QuickJs.jobsLock(): PlatformLock {
+        return javaClass.getDeclaredField("jobsLock").let { field ->
             field.isAccessible = true
-            field.get(this) as Mutex
+            field.get(this) as PlatformLock
         }
     }
 

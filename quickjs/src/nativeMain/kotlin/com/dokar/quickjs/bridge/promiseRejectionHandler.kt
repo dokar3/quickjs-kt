@@ -30,7 +30,7 @@ private fun promiseRejectionHandler(
     val promiseId = JsValueGetPtr(promise)!!.toLong()
     if (isHandled != 1) {
         // An interrupt takes precedence over any rejection, don't run more JS for it.
-        if (quickJs.pollInterrupt()) return
+        if (quickJs.pollInterruptLocked()) return
         val ktReason = try {
             reason.toKtValue(context!!)
         } catch (e: Throwable) {
@@ -39,7 +39,7 @@ private fun promiseRejectionHandler(
             qjs_free_value(context, qjs_get_exception(context))
             e
         }
-        if (quickJs.pollInterrupt()) return
+        if (quickJs.pollInterruptLocked()) return
         quickJs.setUnhandledPromiseRejection(promiseId = promiseId, reason = ktReason)
     } else {
         quickJs.clearHandledPromiseRejection(promiseId)
