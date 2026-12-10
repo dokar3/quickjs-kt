@@ -14,9 +14,11 @@ import com.dokar.quickjs.converter.typeOfClass
 import com.dokar.quickjs.converter.typeOfInstance
 import com.dokar.quickjs.internal.isInBindingCallback
 import com.dokar.quickjs.internal.withBindingCallback
+import com.dokar.quickjs.util.PlatformLock
 import com.dokar.quickjs.util.jsDetectModule
-import com.dokar.quickjs.util.withLockSync
+import com.dokar.quickjs.util.withLock
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -24,6 +26,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -149,14 +152,13 @@ suspend fun <T> QuickJs.evaluate(
  * JVM/Android implementation of [QuickJs] backed by JNI native pointers (`runtime`, `context`, `globals`).
  *
  * Concurrency & Architecture:
- * - **Threads**: QuickJS is single-threaded; any thread holding [jsMutex] updates the native stack top
+ * - **Threads**: QuickJS is single-threaded; any thread holding [jsLock] updates the native stack top
  *   before JS execution. Async bindings execute concurrently on [jobDispatcher].
- * - **Mutexes**:
+ * - **Locks**:
  *   - [rootEvaluationMutex]: Serializes top-level evaluations while allowing nested calls in the same session.
- *   - [jsMutex]: Guards all native runtime/context access across threads (eval, microtasks, bindings, GC, close).
- *   - [jobsMutex]: Protects session state, active result handles, and tracked [asyncJobs]. Only ever taken
- *     with `withLockSync`, and never held while a job is cancelled.
- *   - [interruptMutex]: Synchronizes native interrupt requests and polling independently of [jsMutex].
+ *   - [jsLock]: Guards all native runtime/context access across threads (eval, microtasks, bindings, GC, close).
+ *   - [jobsLock]: Protects session state and tracked [asyncJobs]. Never held while a job is cancelled.
+ *   - [interruptLock]: Guards [interruptState] lifetime for cross-thread interrupt calls outside [jsLock].
  * - **Sessions**: [EvaluationSession] scopes an evaluation tree (root eval + child evals triggered by async bindings),
  *   tracking active evaluations, unhandled promise rejections, and background coroutine cancellation.
  *
@@ -232,27 +234,26 @@ actual class QuickJs private constructor(
 
     // Coroutines and async jobs related
     private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
-        if (evalException == null) {
-            evalException = throwable
+        jobsLock.withLock {
+            if (evalException == null) {
+                evalException = throwable
+            }
         }
+        signalRuntimeProgress()
     }
     private val coroutineScope = CoroutineScope(SupervisorJob() + jobDispatcher + exceptionHandler)
 
     /**
      * Avoid concurrent executions.
      */
-    private val jsMutex = Mutex()
-    private val interruptMutex = Mutex()
+    private val jsLock = PlatformLock()
+    private val interruptLock = PlatformLock()
     private val rootEvaluationMutex = Mutex()
     private val runtimeProgress = MutableStateFlow(0L)
 
-    /**
-     * Only ever take this with `withLockSync`, never the suspending `withLock`: a suspended waiter
-     * that needs the engine's thread to resume would block a `withLockSync` on that thread for good.
-     */
-    private val jobsMutex = Mutex()
+    private val jobsLock = PlatformLock()
     private val asyncJobs = mutableListOf<AsyncJob>()
-    private val unreleasedAsyncHandles = mutableListOf<Long>()
+    private val unreleasedAsyncHandles = mutableListOf<AsyncPromiseHandles>()
     private val activeEvaluateResults = mutableSetOf<Long>()
 
     @PublishedApi
@@ -266,18 +267,20 @@ actual class QuickJs private constructor(
 
     actual val version: String get() = nativeGetVersion()
 
+    @Volatile
     actual var memoryLimit: Long = -1L
         set(value) {
-            withJsLockSync {
+            jsLock.withLock {
                 ensureNotClosed()
                 field = value
                 setMemoryLimit(runtime, globals, value)
             }
         }
 
+    @Volatile
     actual var maxStackSize: Long = 256 * 1024L
         set(value) {
-            withJsLockSync {
+            jsLock.withLock {
                 ensureNotClosed()
                 field = value
                 setMaxStackSize(runtime, globals, value)
@@ -285,16 +288,17 @@ actual class QuickJs private constructor(
         }
 
     actual val memoryUsage: MemoryUsage
-        get() = withJsLockSync {
+        get() = jsLock.withLock {
             ensureNotClosed()
             getMemoryUsage(runtime, globals)
         }
 
+    @Volatile
     actual var evaluationTimeoutMillis: Long = -1L
 
     actual fun interruptEvaluation() {
-        interruptMutex.withLockSync {
-            ensureNotClosed()
+        interruptLock.withLock {
+            if (isClosed || interruptState == 0L) qjsError("Already closed.")
             requestInterrupt(interruptState)
         }
         signalRuntimeProgress()
@@ -302,7 +306,7 @@ actual class QuickJs private constructor(
 
     @ExperimentalQuickJsApi
     actual fun <T> withNativeContext(block: (QuickJsNativeContext) -> T): T {
-        return withJsLockSync {
+        return jsLock.withLock {
             ensureNotClosed()
             updateStackTopIfNotInHostCall(runtime, globals)
             block(QuickJsNativeContext(contextAddress = context, runtimeAddress = runtime))
@@ -311,7 +315,7 @@ actual class QuickJs private constructor(
 
     @ExperimentalQuickJsApi
     actual fun onNativeClose(cleanup: (QuickJsNativeContext) -> Unit) {
-        withJsLockSync {
+        jsLock.withLock {
             ensureNotClosed()
             nativeCloseHandlers += cleanup
         }
@@ -351,7 +355,7 @@ actual class QuickJs private constructor(
         binding: ObjectBinding,
         parent: JsObjectHandle,
     ): JsObjectHandle {
-        return withJsLockSync {
+        return jsLock.withLock {
             ensureNotClosed()
             val nativeHandle = defineObject(
                 globals = globals,
@@ -370,7 +374,7 @@ actual class QuickJs private constructor(
     }
 
     actual fun <R> defineBinding(name: String, binding: FunctionBinding<R>) {
-        withJsLockSync {
+        jsLock.withLock {
             ensureNotClosed()
             defineFunction(
                 globals = globals,
@@ -383,7 +387,7 @@ actual class QuickJs private constructor(
     }
 
     actual fun <R> defineBinding(name: String, binding: AsyncFunctionBinding<R>) {
-        withJsLockSync {
+        jsLock.withLock {
             ensureNotClosed()
             defineFunction(
                 globals = globals,
@@ -397,14 +401,14 @@ actual class QuickJs private constructor(
 
     @Throws(QuickJsException::class)
     actual fun addModule(name: String, code: String) {
-        withJsLockSync {
+        jsLock.withLock {
             ensureNotClosed()
             modules.add(compile(context, globals, name, code, true))
         }
     }
 
     actual fun addModule(bytecode: ByteArray) {
-        withJsLockSync {
+        jsLock.withLock {
             ensureNotClosed()
             modules.add(bytecode)
         }
@@ -412,14 +416,14 @@ actual class QuickJs private constructor(
 
     @Throws(QuickJsException::class)
     actual fun compile(code: String, filename: String, asModule: Boolean): ByteArray {
-        return withJsLockSync {
+        return jsLock.withLock {
             ensureNotClosed()
             return compile(context, globals, filename, code, asModule)
         }
     }
 
     @Throws(QuickJsException::class)
-    actual fun resolveModuleGraph(entryBytecode: ByteArray): Set<String> = withJsLockSync {
+    actual fun resolveModuleGraph(entryBytecode: ByteArray): Set<String> = jsLock.withLock {
         ensureNotClosed()
         val names = linkedSetOf<String>()
         resolvingModuleNames = names
@@ -476,28 +480,26 @@ actual class QuickJs private constructor(
     }
 
     /** Coordinates evaluation, root-level locking, and interrupt/cancellation translation. */
-    private suspend fun evalAndAwait(evalBlock: suspend () -> Long): Any? {
-        ensureNotClosed()
-        val inheritedSession = coroutineContext[EvaluationSession]
+    private suspend fun evalAndAwait(evalBlock: () -> Long): Any? {
+        if (isClosed) qjsError("Already closed.")
+        val inheritedSession = findEvaluationSession(coroutineContext)
         if (inheritedSession != null) {
-            return try {
-                evalInSession(inheritedSession, isRoot = false, evalBlock)
-            } catch (e: QuickJsException) {
-                coroutineContext.ensureActive()
-                if (isClosed) throw CancellationException("Already closed.")
-                if (pollInterrupt()) throw QuickJsInterruptedException(e.message)
-                throw e
-            }
+            return evalInSession(inheritedSession, isRoot = false, evalBlock = evalBlock)
+        }
+        if (isInBindingCallback(this)) {
+            qjsError("Cannot call evaluate() from within a synchronous binding callback.")
         }
         return rootEvaluationMutex.withLock {
-            evalException = null
-            // A request made between evaluations may have fired in other JS calls.
-            if (wasInterrupted()) {
-                jsMutex.withLock {
-                    if (!isClosed) clearPendingJobs(runtime, globals, maxStackSize)
+            jobsLock.withLock { evalException = null }
+            jsLock.withLock {
+                coroutineContext.ensureActive()
+                if (isClosed) throw CancellationException("Already closed.")
+                // A request made between evaluations may have fired in other JS calls.
+                if (wasInterruptedLocked()) {
+                    clearPendingJobs(runtime, globals, maxStackSize)
                 }
+                resetInterruptLocked(evaluationTimeoutMillis)
             }
-            resetInterruptState(evaluationTimeoutMillis)
             // Cancellation alone can't stop busy JavaScript, so hook it up
             // to a native interrupt.
             val interruptOnCancel = Job(coroutineContext.job)
@@ -506,30 +508,8 @@ actual class QuickJs private constructor(
                     requestInterruptIfOpen()
                 }
             }
-            try {
-                evalInSession(EvaluationSession(), isRoot = true, evalBlock)
-            } catch (e: QuickJsException) {
-                // Cancellation wins over the interrupt error
-                coroutineContext.ensureActive()
-                // close() interrupts too, report it like the other close paths
-                if (isClosed) throw CancellationException("Already closed.")
-                if (pollInterrupt()) throw QuickJsInterruptedException(e.message)
-                throw e
-            } finally {
-                // The flags are reset with the engine in hand, and the stack limit is restored
-                // first when an interrupt has fired: an interrupt sets the limit to 1 byte
-                withContext(NonCancellable) {
-                    jsMutex.withLock {
-                        // Not before the engine is in hand: until then, cancelling the caller
-                        // must go on interrupting a script that a host function still runs
-                        interruptOnCancel.complete()
-                        if (!isClosed && wasInterrupted()) {
-                            clearPendingJobs(runtime, globals, maxStackSize)
-                        }
-                        resetInterruptState(0L)
-                    }
-                }
-            }
+            val session = EvaluationSession(owner = this, parent = coroutineContext[EvaluationSession])
+            evalInSession(session, isRoot = true, evalBlock = evalBlock, interruptOnCancel = interruptOnCancel)
         }
     }
 
@@ -537,29 +517,31 @@ actual class QuickJs private constructor(
     private suspend fun evalInSession(
         session: EvaluationSession,
         isRoot: Boolean,
-        evalBlock: suspend () -> Long,
+        evalBlock: () -> Long,
+        interruptOnCancel: CompletableJob? = null,
     ): Any? {
         var resultHandle: Long? = null
         val evaluation = EvaluationState()
         try {
             loadModules(session)
-            resultHandle = jsMutex.withLock {
+            resultHandle = jsLock.withLock {
+                coroutineContext.ensureActive()
                 ensureNotClosed()
                 ensureNotEnded(session)
                 val handle = withEvaluation(session, evaluation) { evalBlock() }
                 resultHandle = handle
+                activeEvaluateResults += handle
                 evaluation.handle = handle
                 evaluation.promiseId = getEvaluateResultPromiseId(
                     context = context,
                     globals = globals,
                     handle = handle,
                 )
-                jobsMutex.withLockSync {
+                jobsLock.withLock {
                     if (isClosed) throw CancellationException("Already closed.")
                     val rejection = session.unhandledRejections.remove(evaluation.promiseId)
                     if (evaluation.exception == null) evaluation.exception = rejection
                     session.evaluations[evaluation.promiseId] = evaluation
-                    activeEvaluateResults += handle
                 }
                 handle
             }
@@ -567,7 +549,8 @@ actual class QuickJs private constructor(
             if (pollInterrupt()) {
                 handleException(session, evaluation, isRoot)
             }
-            val result = jsMutex.withLock {
+            val result = jsLock.withLock {
+                coroutineContext.ensureActive()
                 if (isClosed) throw CancellationException("Already closed.")
                 ensureNotEnded(session)
                 withEvaluation(session, evaluation) {
@@ -576,17 +559,24 @@ actual class QuickJs private constructor(
             }
             handleException(session, evaluation, isRoot)
             return result
+        } catch (e: QuickJsException) {
+            // Cancellation wins over the interrupt error
+            coroutineContext.ensureActive()
+            // close() interrupts too, report it like the other close paths
+            if (isClosed) throw CancellationException("Already closed.")
+            if (pollInterrupt()) throw QuickJsInterruptedException(e.message)
+            throw e
         } finally {
-            // From here on no evaluation made by a host function of this one starts or goes on
-            if (isRoot) session.ended = true
             val handle = resultHandle
-            val clearJobs = isRoot && pollInterrupt()
             if (handle != null || isRoot) {
                 withContext(NonCancellable) {
-                    val jobsToCancel = jobsMutex.withLockSync {
+                    val jobsToCancel = jobsLock.withLock {
+                        if (isRoot) {
+                            // From here on no evaluation or async job in this session starts or goes on
+                            session.ended = true
+                        }
                         if (handle != null) {
                             session.evaluations.remove(evaluation.promiseId)
-                            activeEvaluateResults.remove(handle)
                         }
                         if (isRoot) {
                             asyncJobs.filter { it.session === session && it.job.isActive }
@@ -595,26 +585,44 @@ actual class QuickJs private constructor(
                             emptyList()
                         }
                     }
+                    if (isRoot) signalRuntimeProgress()
                     jobsToCancel.forEach { it.cancel() }
-                    val handlesToRelease = jobsMutex.withLockSync {
+                    val handlesToRelease = jobsLock.withLock {
                         if (unreleasedAsyncHandles.isEmpty()) {
-                            null
+                            emptyList()
                         } else {
-                            unreleasedAsyncHandles.toLongArray().also { unreleasedAsyncHandles.clear() }
+                            unreleasedAsyncHandles.toList().also { unreleasedAsyncHandles.clear() }
                         }
                     }
-                    if (handle != null || clearJobs || handlesToRelease != null) {
-                        jsMutex.withLock {
+                    if (handle != null || isRoot || handlesToRelease.isNotEmpty()) {
+                        jsLock.withLock {
+                            // Complete only with the engine in hand so cancellation keeps interrupting
+                            // a script that a host function may still be running.
+                            interruptOnCancel?.complete()
                             if (!isClosed) {
                                 if (handle != null) {
                                     releaseEvaluateResult(context, globals, handle)
+                                    activeEvaluateResults.remove(handle)
                                 }
-                                if (handlesToRelease != null) {
-                                    releaseJsFunctionByHandles(context, globals, *handlesToRelease)
+                                if (handlesToRelease.isNotEmpty()) {
+                                    val rawHandles = LongArray(handlesToRelease.size * 2)
+                                    var count = 0
+                                    for (item in handlesToRelease) {
+                                        if (item.released.compareAndSet(expectedValue = false, newValue = true)) {
+                                            rawHandles[count++] = item.resolve
+                                            rawHandles[count++] = item.reject
+                                        }
+                                    }
+                                    if (count > 0) {
+                                        releaseJsFunctionByHandles(context, globals, *rawHandles.copyOf(count))
+                                    }
                                 }
-                                if (clearJobs) {
+                                if (isRoot && pollInterruptLocked()) {
                                     clearPendingJobs(runtime, globals, maxStackSize)
                                 }
+                            }
+                            if (isRoot) {
+                                resetInterruptLocked(0L)
                             }
                         }
                     }
@@ -624,7 +632,7 @@ actual class QuickJs private constructor(
     }
 
     actual fun gc() {
-        withJsLockSync {
+        jsLock.withLock {
             ensureNotClosed()
             gc(runtime, globals)
         }
@@ -640,18 +648,19 @@ actual class QuickJs private constructor(
         // running would wait forever.
         requestInterruptIfOpen()
         signalRuntimeProgress()
-        val jobsToCancel = jobsMutex.withLockSync {
+        val jobsToCancel = jobsLock.withLock {
+            evalException = null
             val jobs = asyncJobs.map { it.job }
             asyncJobs.clear()
             unreleasedAsyncHandles.clear()
-            activeEvaluateResults.clear()
             jobs
         }
         // Not under the lock: a job that ends at once runs its completion handler here, and that
         // handler takes the lock
         jobsToCancel.forEach { it.cancel() }
+        coroutineScope.cancel()
         var nativeCleanupError: Throwable? = null
-        jsMutex.withLockSync {
+        jsLock.withLock {
             if (context != 0L && runtime != 0L) {
                 // No globals: the constructor failed before it made them
                 if (globals != 0L) updateStackTopIfNotInHostCall(runtime, globals)
@@ -672,6 +681,7 @@ actual class QuickJs private constructor(
             objectBindings.clear()
             globalFunctions.clear()
             modules.clear()
+            activeEvaluateResults.clear()
             if (globals != 0L) {
                 releaseGlobals(context, globals)
                 globals = 0
@@ -681,7 +691,7 @@ actual class QuickJs private constructor(
                 context = 0
             }
             if (runtime != 0L) {
-                interruptMutex.withLockSync {
+                interruptLock.withLock {
                     if (interruptState != 0L) {
                         freeInterrupt(runtime, interruptState)
                         interruptState = 0
@@ -695,29 +705,28 @@ actual class QuickJs private constructor(
     }
 
     private fun requestInterruptIfOpen() {
-        interruptMutex.withLockSync {
+        interruptLock.withLock {
             if (interruptState != 0L) requestInterrupt(interruptState)
         }
     }
 
-    private fun resetInterruptState(timeoutMillis: Long) {
-        interruptMutex.withLockSync {
+    private fun pollInterrupt(): Boolean = interruptLock.withLock {
+        interruptState != 0L && pollInterrupt(interruptState)
+    }
+
+    // Must be called with jsLock held; also acquires interruptLock so a concurrent pollInterrupt()
+    // outside jsLock cannot re-latch fired after the reset.
+    private fun resetInterruptLocked(timeoutMillis: Long) {
+        interruptLock.withLock {
             if (interruptState != 0L) resetInterrupt(interruptState, timeoutMillis)
         }
     }
 
-    private fun wasInterrupted(): Boolean = interruptMutex.withLockSync {
+    private fun wasInterruptedLocked(): Boolean =
         interruptState != 0L && wasInterrupted(interruptState)
-    }
 
-    private fun pollInterrupt(): Boolean = interruptMutex.withLockSync {
+    private fun pollInterruptLocked(): Boolean =
         interruptState != 0L && pollInterrupt(interruptState)
-    }
-
-    private inline fun <T> withJsLockSync(block: () -> T): T {
-        if (isInBindingCallback(this)) return block()
-        return jsMutex.withLockSync(block)
-    }
 
     /** Drives the event loop by draining pending microtasks and awaiting async jobs. */
     private suspend fun awaitEvaluateResult(
@@ -727,16 +736,17 @@ actual class QuickJs private constructor(
     ) {
         while (true) {
             val observedProgress = runtimeProgress.value
-            val (resultPending, executedJobs) = jsMutex.withLock {
+            val (resultPending, executedJobs) = jsLock.withLock {
+                coroutineContext.ensureActive()
                 if (isClosed) throw CancellationException("Already closed.")
                 ensureNotEnded(session)
                 withEvaluationSession(session) {
                     var executedAny = false
                     // Not stopped by an unhandled rejection: one can be handled by a job still queued.
-                    while (!pollInterrupt() && evaluation.exception == null) {
+                    while (!pollInterruptLocked() && evaluation.exception == null) {
                         val executed = executePendingJob(context, globals)
                         executedAny = executedAny || executed
-                        if (!executed || pollInterrupt()) break
+                        if (!executed || pollInterruptLocked()) break
                     }
                     isEvaluateResultPending(context, globals, evaluation.handle) to executedAny
                 }
@@ -744,15 +754,15 @@ actual class QuickJs private constructor(
 
             val interrupted = pollInterrupt()
             var hasUnhandledException = false
-            val activeJobs = if (isRoot) {
-                jobsMutex.withLockSync {
-                    hasUnhandledException = evaluation.exception != null ||
-                            session.unhandledRejections.isNotEmpty()
+            val activeJobs = jobsLock.withLock {
+                hasUnhandledException = evaluation.exception != null ||
+                        (isRoot && (session.unhandledRejections.isNotEmpty() || evalException != null))
+                if (isRoot) {
                     asyncJobs.filter { it.session === session && it.job.isActive }
                         .map { it.job }
+                } else {
+                    emptyList()
                 }
-            } else {
-                emptyList()
             }
             if (interrupted || hasUnhandledException) {
                 activeJobs.forEach { it.cancel() }
@@ -780,7 +790,7 @@ actual class QuickJs private constructor(
         // An interrupt (timeout, cancellation, close) wins over pending failures,
         // which may be unrelated rejections or non-QuickJsException errors.
         if (pollInterrupt()) {
-            jobsMutex.withLockSync {
+            jobsLock.withLock {
                 evaluation.exception = null
                 if (isRoot) {
                     session.unhandledRejections.clear()
@@ -789,16 +799,15 @@ actual class QuickJs private constructor(
             }
             throw QuickJsException("InternalError: interrupted")
         }
-        val exception = jobsMutex.withLockSync {
+        val exception = jobsLock.withLock {
             evaluation.exception.also { evaluation.exception = null }
                 ?: if (isRoot) {
                     session.unhandledRejections.entries.firstOrNull()?.let {
                         session.unhandledRejections.remove(it.key)
-                    }
+                    } ?: evalException.also { evalException = null }
                 } else {
                     null
                 }
-                ?: evalException.also { evalException = null }
         }
         if (exception != null) {
             throw exception
@@ -812,15 +821,17 @@ actual class QuickJs private constructor(
     /** Resolves an import specifier to its canonical module name for JNI. */
     @Suppress("unused")
     private fun normalizeModule(baseName: String, requestedName: String): String =
-        requireNotNull(moduleNormalizer) {
-            "A module normalizer is not configured."
-        }.normalize(baseName, requestedName)
+        withBindingCallback(this) {
+            requireNotNull(moduleNormalizer) {
+                "A module normalizer is not configured."
+            }.normalize(baseName, requestedName)
+        }
 
     /** Loads module content synchronously for the JNI bridge. */
     @Suppress("unused")
-    private fun loadModule(name: String, importType: Int): Any? {
+    private fun loadModule(name: String, importType: Int): Any? = withBindingCallback(this) {
         resolvingModuleNames?.add(name)
-        return moduleLoader?.load(name, importTypeFromNativeCode(importType))
+        moduleLoader?.load(name, importTypeFromNativeCode(importType))
     }
 
     /** Returns source when [content] represents a JavaScript source module. */
@@ -851,13 +862,17 @@ actual class QuickJs private constructor(
     /** Delivers source-compiled bytecode to the runtime's loader. */
     @Suppress("unused")
     private fun onModuleCompiled(name: String, bytecode: ByteArray) {
-        moduleLoader?.onCompiled(name, bytecode)
+        withBindingCallback(this) {
+            moduleLoader?.onCompiled(name, bytecode)
+        }
     }
 
     /** Reports a failed module loading attempt to the runtime's loader. */
     @Suppress("unused")
     private fun onModuleLoadFailed(name: String, importType: Int) {
-        moduleLoader?.onLoadFailed(name, importTypeFromNativeCode(importType))
+        withBindingCallback(this) {
+            moduleLoader?.onLoadFailed(name, importTypeFromNativeCode(importType))
+        }
     }
 
     private fun importTypeFromNativeCode(code: Int): ModuleImportType = when (code) {
@@ -869,7 +884,8 @@ actual class QuickJs private constructor(
     }
 
     /** Loads queued modules using the legacy addModule behavior. */
-    private suspend fun loadModules(session: EvaluationSession) = jsMutex.withLock {
+    private suspend fun loadModules(session: EvaluationSession) = jsLock.withLock {
+        coroutineContext.ensureActive()
         ensureNotClosed()
         ensureNotEnded(session)
         withEvaluationSession(session) {
@@ -890,13 +906,13 @@ actual class QuickJs private constructor(
         val session = currentEvaluationSession
             ?: qjsError("Async function was invoked outside an evaluation.")
         val (resolveHandle, rejectHandle) = promiseHandlesFromArgs(args)
-        val released = AtomicBoolean(false)
+        val promiseHandles = AsyncPromiseHandles(resolve = resolveHandle, reject = rejectHandle)
         val job = coroutineScope.launch(context = session, start = CoroutineStart.LAZY) {
             try {
                 val result = block(args.sliceArray(2..<args.size))
-                jsMutex.withLock {
+                jsLock.withLock {
                     if (isClosed) return@withLock
-                    if (isActive && !pollInterrupt()) {
+                    if (isActive && !session.ended && !pollInterruptLocked()) {
                         withEvaluationSession(session) {
                             // Call resolve() on JNI side
                             invokeJsFunction(
@@ -907,17 +923,17 @@ actual class QuickJs private constructor(
                             )
                         }
                     }
-                    if (released.compareAndSet(expectedValue = false, newValue = true)) {
+                    if (promiseHandles.released.compareAndSet(expectedValue = false, newValue = true)) {
                         releaseJsFunctionByHandles(context, globals, resolveHandle, rejectHandle)
                     }
                 }
             } catch (e: Throwable) {
                 val asyncJob = coroutineContext.job
                 withContext(NonCancellable) {
-                    jsMutex.withLock {
-                        if (isClosed || released.load()) return@withLock
+                    jsLock.withLock {
+                        if (isClosed || promiseHandles.released.load()) return@withLock
                         try {
-                            if (asyncJob.isActive && !pollInterrupt()) {
+                            if (asyncJob.isActive && !session.ended && !pollInterruptLocked()) {
                                 withEvaluationSession(session) {
                                     // Call reject() on JNI side
                                     invokeJsFunction(
@@ -929,7 +945,7 @@ actual class QuickJs private constructor(
                                 }
                             }
                         } finally {
-                            if (released.compareAndSet(expectedValue = false, newValue = true)) {
+                            if (promiseHandles.released.compareAndSet(expectedValue = false, newValue = true)) {
                                 releaseJsFunctionByHandles(context, globals, resolveHandle, rejectHandle)
                             }
                         }
@@ -939,8 +955,17 @@ actual class QuickJs private constructor(
                 signalRuntimeProgress()
             }
         }
-        val added = jobsMutex.withLockSync {
-            if (isClosed) {
+        job.invokeOnCompletion {
+            jobsLock.withLock {
+                asyncJobs.removeAll { it.job == job }
+                if (!isClosed && !promiseHandles.released.load()) {
+                    unreleasedAsyncHandles += promiseHandles
+                }
+            }
+            signalRuntimeProgress()
+        }
+        val added = jobsLock.withLock {
+            if (isClosed || session.ended) {
                 false
             } else {
                 asyncJobs += AsyncJob(job, session)
@@ -948,24 +973,22 @@ actual class QuickJs private constructor(
             }
         }
         if (!added) {
+            if (!isClosed && promiseHandles.released.compareAndSet(expectedValue = false, newValue = true)) {
+                releaseJsFunctionByHandles(context, globals, resolveHandle, rejectHandle)
+            }
             job.cancel()
             return
         }
         try {
             job.start()
         } catch (e: Throwable) {
-            jobsMutex.withLockSync { asyncJobs.removeAll { it.job == job } }
-            throw e
-        }
-        job.invokeOnCompletion {
-            jobsMutex.withLockSync {
+            promiseHandles.released.store(true)
+            jobsLock.withLock {
                 asyncJobs.removeAll { it.job == job }
-                if (!isClosed && !released.load()) {
-                    unreleasedAsyncHandles += resolveHandle
-                    unreleasedAsyncHandles += rejectHandle
-                }
+                if (evalException === e) evalException = null
             }
-            signalRuntimeProgress()
+            job.cancel()
+            throw e
         }
     }
 
@@ -1046,7 +1069,7 @@ actual class QuickJs private constructor(
      */
     private fun setEvalException(exception: Throwable) {
         ensureNotClosed()
-        jobsMutex.withLockSync {
+        jobsLock.withLock {
             val evaluation = currentEvaluation
             if (evaluation != null) {
                 if (evaluation.exception == null) evaluation.exception = exception
@@ -1063,7 +1086,7 @@ actual class QuickJs private constructor(
         if (isClosed) return
         val exception = reason as? Throwable ?: QuickJsException(reason.toString())
         val session = currentEvaluationSession
-        jobsMutex.withLockSync {
+        jobsLock.withLock {
             if (session == null) {
                 if (evalException == null) evalException = exception
             } else {
@@ -1084,7 +1107,7 @@ actual class QuickJs private constructor(
     private fun clearHandledPromiseRejection(promiseId: Long) {
         if (isClosed) return
         val session = currentEvaluationSession
-        jobsMutex.withLockSync {
+        jobsLock.withLock {
             if (session == null) evalException = null
             else {
                 session.evaluations[promiseId]?.exception = null
@@ -1120,13 +1143,22 @@ actual class QuickJs private constructor(
         }
     }
 
+    private fun findEvaluationSession(context: CoroutineContext): EvaluationSession? {
+        var session = context[EvaluationSession]
+        while (session != null) {
+            if (session.owner === this) return session
+            session = session.parent
+        }
+        return null
+    }
+
     private fun signalRuntimeProgress() {
         runtimeProgress.update { it + 1 }
     }
 
     /**
      * Throws when the root evaluation of [session] has ended: no evaluation made by one of its
-     * host functions may go on. Must be called with [jsMutex] held.
+     * host functions may go on. Must be called with [jsLock] held.
      */
     private fun ensureNotEnded(session: EvaluationSession) {
         if (session.ended) {
@@ -1282,6 +1314,12 @@ actual class QuickJs private constructor(
 
     private external fun releaseEvaluateResult(context: Long, globals: Long, handle: Long)
 
+    private class AsyncPromiseHandles(
+        val resolve: Long,
+        val reject: Long,
+        val released: AtomicBoolean = AtomicBoolean(false),
+    )
+
     private data class AsyncJob(
         val job: Job,
         val session: EvaluationSession,
@@ -1293,12 +1331,15 @@ actual class QuickJs private constructor(
         var exception: Throwable? = null,
     )
 
-    private class EvaluationSession : AbstractCoroutineContextElement(Key) {
+    private class EvaluationSession(
+        val owner: QuickJs,
+        val parent: EvaluationSession? = null,
+    ) : AbstractCoroutineContextElement(Key) {
         val evaluations = mutableMapOf<Long, EvaluationState>()
         val unhandledRejections = linkedMapOf<Long, Throwable>()
 
         /**
-         * Set when the root evaluation of this session begins its clean-up. Read with [jsMutex]
+         * Set when the root evaluation of this session begins its clean-up. Read with [jsLock]
          * held, so that an evaluation that was let in is over before the flags are reset.
          */
         @Volatile

@@ -10,10 +10,10 @@
 #include "quickjs_interrupt.h"
 
 typedef struct QjsInterruptState {
-    volatile int requested;
-    volatile int fired;
+    int requested;
+    int fired;
     // Monotonic millis, 0 = no deadline
-    volatile int64_t deadline_ms;
+    int64_t deadline_ms;
 } QjsInterruptState;
 
 static int64_t qjs_now_ms(void) {
@@ -31,15 +31,16 @@ static int qjs_interrupt_handler(JSRuntime *rt, void *opaque) {
     if (state == NULL) {
         return 0;
     }
-    int fire = state->fired || state->requested;
+    int fire = __atomic_load_n(&state->fired, __ATOMIC_ACQUIRE) ||
+               __atomic_load_n(&state->requested, __ATOMIC_ACQUIRE);
     if (!fire) {
-        int64_t deadline = state->deadline_ms;
+        int64_t deadline = __atomic_load_n(&state->deadline_ms, __ATOMIC_ACQUIRE);
         fire = deadline > 0 && qjs_now_ms() >= deadline;
     }
     if (!fire) {
         return 0;
     }
-    state->fired = 1;
+    __atomic_store_n(&state->fired, 1, __ATOMIC_RELEASE);
     if (rt != NULL) {
         // Promise constructors and async functions swallow the uncatchable
         // error into a rejected promise, and QuickJS rearms its interrupt
@@ -67,21 +68,23 @@ void qjs_interrupt_free(JSRuntime *rt, void *state) {
 
 void qjs_interrupt_request(void *state) {
     if (state != NULL) {
-        ((QjsInterruptState *) state)->requested = 1;
+        __atomic_store_n(&((QjsInterruptState *) state)->requested, 1, __ATOMIC_RELEASE);
     }
 }
 
 void qjs_interrupt_reset(void *state, int64_t timeout_ms) {
     QjsInterruptState *s = state;
     if (s != NULL) {
-        s->requested = 0;
-        s->fired = 0;
-        s->deadline_ms = timeout_ms > 0 ? qjs_now_ms() + timeout_ms : 0;
+        int64_t deadline = timeout_ms > 0 ? qjs_now_ms() + timeout_ms : 0;
+        __atomic_store_n(&s->deadline_ms, deadline, __ATOMIC_RELEASE);
+        __atomic_store_n(&s->requested, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&s->fired, 0, __ATOMIC_RELEASE);
     }
 }
 
 int qjs_interrupt_fired(void *state) {
-    return state != NULL && ((QjsInterruptState *) state)->fired;
+    return state != NULL &&
+           __atomic_load_n(&((QjsInterruptState *) state)->fired, __ATOMIC_ACQUIRE) != 0;
 }
 
 int qjs_interrupt_poll(void *state) {

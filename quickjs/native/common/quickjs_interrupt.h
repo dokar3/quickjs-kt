@@ -7,7 +7,7 @@
  * Evaluation interrupt support on top of JS_SetInterruptHandler().
  * Requires "quickjs.h" to be included first.
  *
- * The handler only reads a few volatile fields, so it's cheap to call on
+ * The handler only reads a few atomic fields, so it's cheap to call on
  * every check and safe to flag from other threads without locks.
  */
 

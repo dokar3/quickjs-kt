@@ -2,8 +2,10 @@ package com.dokar.quickjs.test
 
 import com.dokar.quickjs.ExperimentalQuickJsApi
 import com.dokar.quickjs.QuickJs
+import com.dokar.quickjs.binding.asyncFunction
 import com.dokar.quickjs.binding.function
 import com.dokar.quickjs.quickJs
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertTrue
@@ -27,6 +29,28 @@ class StackLimitInHostFunctionsTest {
     @OptIn(ExperimentalQuickJsApi::class)
     @Test
     fun usingTheNativeContextInAFunctionBindingKeepsTheLimit() = keepsTheLimit { withNativeContext { } }
+
+    @Test
+    fun settlingAnAsyncFunctionInlineKeepsTheLimit() = runTest {
+        quickJs(Dispatchers.Unconfined) {
+            maxStackSize = 256L * 1024
+            function("quiet") { }
+            asyncFunction("inlineAsync") { 1 }
+            evaluate<Any?>(
+                """
+                globalThis.descend = function descend(host, most) {
+                    host();
+                    if (most <= 1) return 1;
+                    try { return descend(host, most - 1) + 1; } catch (e) { return 1; }
+                };
+                """.trimIndent()
+            )
+
+            val allowed = evaluate<Int>("descend(quiet, 100000)")
+            val reached = evaluate<Int>("descend(inlineAsync, ${allowed * 2})")
+            assertTrue(reached <= allowed, "$reached calls deep where the limit allows $allowed")
+        }
+    }
 
     /**
      * A recursion that calls a function binding at every level gets no deeper with a binding that

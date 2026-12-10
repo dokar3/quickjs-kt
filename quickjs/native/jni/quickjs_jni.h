@@ -1,7 +1,6 @@
 #ifndef QJS_KT_JNI_H
 #define QJS_KT_JNI_H
 
-#include <pthread.h>
 #include "cvector.h"
 #include "quickjs.h"
 #include "jni.h"
@@ -67,11 +66,6 @@ typedef struct {
      * stack and the stack top must not be moved.
      */
     int host_call_depth;
-    /**
-     * The mutex which is used to protect the JS stack in a multi-threaded environment.
-     * Scopes with a JS_UpdateStackTop() call are required to be locked.
-     */
-    pthread_mutex_t js_mutex;
 } Globals;
 
 static inline void enter_host_call(Globals *globals) {

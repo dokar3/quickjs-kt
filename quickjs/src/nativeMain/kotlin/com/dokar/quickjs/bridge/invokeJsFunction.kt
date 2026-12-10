@@ -8,7 +8,6 @@ import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.memScoped
 import quickjs.JSContext
 import quickjs.JS_GetRuntime
-import quickjs.JS_UpdateStackTop
 import quickjs.JsNull
 import quickjs.QJSValue
 import quickjs.qjs_call
@@ -19,10 +18,11 @@ import quickjs.qjs_is_exception
 internal fun CPointer<JSContext>.invokeJsFunction(
     func: CValue<QJSValue>,
     args: Array<Any?>,
+    insideHostCall: Boolean,
 ): Unit = memScoped {
     val context = this@invokeJsFunction
 
-    JS_UpdateStackTop(JS_GetRuntime(context))
+    updateStackTopIfNotInHostCall(JS_GetRuntime(context), insideHostCall)
 
     val jsArgs = Array(args.size) { JsNull() }
     for (i in jsArgs.indices) {

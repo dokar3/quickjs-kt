@@ -74,7 +74,6 @@ static void release_failed_globals_init(JNIEnv *env,
         cvector_free(global_object_refs);
     }
 
-    pthread_mutex_destroy(&globals->js_mutex);
     free(globals);
 }
 
@@ -98,12 +97,6 @@ JNIEXPORT jlong JNICALL Java_com_dokar_quickjs_QuickJs_initGlobals(JNIEnv *env,
     }
 
     globals->interrupt_state = (void *) (intptr_t) interrupt_state_ptr;
-
-    pthread_mutexattr_t mutex_attributes;
-    pthread_mutexattr_init(&mutex_attributes);
-    pthread_mutexattr_settype(&mutex_attributes, PTHREAD_MUTEX_RECURSIVE);
-    pthread_mutex_init(&globals->js_mutex, &mutex_attributes);
-    pthread_mutexattr_destroy(&mutex_attributes);
 
     cache_java_vm(env);
 
@@ -288,9 +281,6 @@ Java_com_dokar_quickjs_QuickJs_releaseGlobals(JNIEnv *env, jobject this, jlong c
     }
     cvector_free(globals->evaluate_result_active);
 
-    // Destroy js mutex
-    pthread_mutex_destroy(&globals->js_mutex);
-
     // Free the globals struct
     free(globals);
 }
@@ -393,9 +383,10 @@ JNIEXPORT void JNICALL
 Java_com_dokar_quickjs_QuickJs_gc(JNIEnv *env, jobject this, jlong runtime_ptr, jlong globals_ptr) {
     JSRuntime *runtime = runtime_from_ptr(env, runtime_ptr);
     Globals *globals = globals_from_ptr(env, globals_ptr);
-    pthread_mutex_lock(&globals->js_mutex);
+    if (runtime == NULL || globals == NULL) {
+        return;
+    }
     JS_RunGC(runtime);
-    pthread_mutex_unlock(&globals->js_mutex);
 }
 
 /**
@@ -415,12 +406,10 @@ Java_com_dokar_quickjs_QuickJs_setMemoryLimit(JNIEnv *env, jobject this, jlong r
                                               jlong byte_count) {
     JSRuntime *runtime = runtime_from_ptr(env, runtime_ptr);
     Globals *globals = globals_from_ptr(env, globals_ptr);
-
-    pthread_mutex_lock(&globals->js_mutex);
-
+    if (runtime == NULL || globals == NULL) {
+        return;
+    }
     JS_SetMemoryLimit(runtime, byte_count);
-
-    pthread_mutex_unlock(&globals->js_mutex);
 }
 
 /**
@@ -432,12 +421,10 @@ Java_com_dokar_quickjs_QuickJs_setMaxStackSize(JNIEnv *env, jobject this, jlong 
                                                jlong byte_count) {
     JSRuntime *runtime = runtime_from_ptr(env, runtime_ptr);
     Globals *globals = globals_from_ptr(env, globals_ptr);
-
-    pthread_mutex_lock(&globals->js_mutex);
-
+    if (runtime == NULL || globals == NULL) {
+        return;
+    }
     JS_SetMaxStackSize(runtime, byte_count);
-
-    pthread_mutex_unlock(&globals->js_mutex);
 }
 
 /**
@@ -525,14 +512,12 @@ Java_com_dokar_quickjs_QuickJs_clearPendingJobs(JNIEnv *env,
     if (runtime == NULL || globals == NULL) {
         return;
     }
-    pthread_mutex_lock(&globals->js_mutex);
     JS_SetHostPromiseRejectionTracker(runtime, NULL, NULL);
     qjs_interrupt_clear_pending_jobs(runtime, max_stack_size);
     restore_module_loader(runtime, globals);
     if (globals->global_object_refs != NULL && cvector_size(globals->global_object_refs) > 0) {
         JS_SetHostPromiseRejectionTracker(runtime, promise_rejection_handler, globals);
     }
-    pthread_mutex_unlock(&globals->js_mutex);
 }
 
 /**
@@ -545,8 +530,9 @@ Java_com_dokar_quickjs_QuickJs_getMemoryUsage(JNIEnv *env, jobject this,
     JSMemoryUsage memory_usage;
     JSRuntime *runtime = runtime_from_ptr(env, runtime_ptr);
     Globals *globals = globals_from_ptr(env, globals_ptr);
-
-    pthread_mutex_lock(&globals->js_mutex);
+    if (runtime == NULL || globals == NULL) {
+        return NULL;
+    }
 
     JS_ComputeMemoryUsage(runtime, &memory_usage);
     jclass cls = cls_memory_usage(env);
@@ -570,8 +556,6 @@ Java_com_dokar_quickjs_QuickJs_getMemoryUsage(JNIEnv *env, jobject this,
                                       memory_usage.fast_array_elements,
                                       memory_usage.binary_object_count,
                                       memory_usage.binary_object_size);
-
-    pthread_mutex_unlock(&globals->js_mutex);
 
     return usage;
 }
@@ -611,16 +595,13 @@ jlong store_evaluate_result(JNIEnv *env,
                             JSContext *context,
                             Globals *globals,
                             JSValue value) {
-    pthread_mutex_lock(&globals->js_mutex);
     update_stack_top_if_not_in_host_call(JS_GetRuntime(context), globals);
     if (check_js_context_exception(env, context)) {
         JS_FreeValue(context, value);
-        pthread_mutex_unlock(&globals->js_mutex);
         return -1;
     }
     if (JS_IsException(value)) {
         JS_FreeValue(context, value);
-        pthread_mutex_unlock(&globals->js_mutex);
         return -1;
     }
     if (!js_is_promise(context, value)) {
@@ -628,7 +609,6 @@ jlong store_evaluate_result(JNIEnv *env,
             jni_throw_qjs_exception(env, "Require the async eval flag.");
         }
         JS_FreeValue(context, value);
-        pthread_mutex_unlock(&globals->js_mutex);
         return -1;
     }
 
@@ -647,7 +627,6 @@ jlong store_evaluate_result(JNIEnv *env,
         cvector_push_back(globals->evaluate_result_promises, value);
         cvector_push_back(globals->evaluate_result_active, 1);
     }
-    pthread_mutex_unlock(&globals->js_mutex);
     return handle;
 }
 
@@ -687,8 +666,6 @@ jobject eval(JNIEnv *env, jlong context_ptr,
         return NULL;
     }
 
-    pthread_mutex_lock(&globals->js_mutex);
-
     // Update the stack top pointer before running the code, otherwise, when calling
     // this in a different thread rather than the initialization, unexpected stack overflow
     // errors may occur.
@@ -707,8 +684,6 @@ jobject eval(JNIEnv *env, jlong context_ptr,
     jni_utf8_string_release(&filename);
 
     int async = (eval_flags & JS_EVAL_FLAG_ASYNC) != 0;
-
-    pthread_mutex_unlock(&globals->js_mutex);
 
     return handle_eval_result(env, context, globals, value, async);
 }
@@ -761,11 +736,9 @@ Java_com_dokar_quickjs_QuickJs_resolveModuleGraphBytecode(JNIEnv *env,
         return NULL;
     }
 
-    pthread_mutex_lock(&globals->js_mutex);
     JSContext *context = JS_NewContext(runtime);
     if (context == NULL) {
         (*env)->ReleaseByteArrayElements(env, jbuffer, buffer, JNI_ABORT);
-        pthread_mutex_unlock(&globals->js_mutex);
         jni_throw_qjs_exception(env, "Cannot create module graph context.");
         return NULL;
     }
@@ -782,13 +755,11 @@ Java_com_dokar_quickjs_QuickJs_resolveModuleGraphBytecode(JNIEnv *env,
             jni_throw_qjs_exception(env, "Cannot read ES module entry bytecode.");
         }
         JS_FreeContext(context);
-        pthread_mutex_unlock(&globals->js_mutex);
         return NULL;
     }
     if (JS_VALUE_GET_TAG(entry) != JS_TAG_MODULE) {
         JS_FreeValue(context, entry);
         JS_FreeContext(context);
-        pthread_mutex_unlock(&globals->js_mutex);
         jni_throw_qjs_exception(env, "Bytecode is not an ES module.");
         return NULL;
     }
@@ -802,7 +773,6 @@ Java_com_dokar_quickjs_QuickJs_resolveModuleGraphBytecode(JNIEnv *env,
             jni_throw_qjs_exception(env, "Cannot read the ES module entry name.");
         }
         JS_FreeContext(context);
-        pthread_mutex_unlock(&globals->js_mutex);
         return NULL;
     }
 
@@ -811,7 +781,6 @@ Java_com_dokar_quickjs_QuickJs_resolveModuleGraphBytecode(JNIEnv *env,
     if (result == NULL) {
         JS_FreeValue(context, entry);
         JS_FreeContext(context);
-        pthread_mutex_unlock(&globals->js_mutex);
         return NULL;
     }
 
@@ -822,13 +791,11 @@ Java_com_dokar_quickjs_QuickJs_resolveModuleGraphBytecode(JNIEnv *env,
             jni_throw_qjs_exception(env, "Cannot resolve ES module entry bytecode.");
         }
         JS_FreeContext(context);
-        pthread_mutex_unlock(&globals->js_mutex);
         return NULL;
     }
 
     JS_FreeValue(context, entry);
     JS_FreeContext(context);
-    pthread_mutex_unlock(&globals->js_mutex);
     return result;
 }
 
@@ -868,7 +835,6 @@ Java_com_dokar_quickjs_QuickJs_evaluate(JNIEnv *env,
         return -1;
     }
 
-    pthread_mutex_lock(&globals->js_mutex);
     update_stack_top_if_not_in_host_call(JS_GetRuntime(context), globals);
     JSValue value = JS_Eval(
             context,
@@ -876,7 +842,6 @@ Java_com_dokar_quickjs_QuickJs_evaluate(JNIEnv *env,
             code.length,
             filename.data,
             eval_flags);
-    pthread_mutex_unlock(&globals->js_mutex);
 
     jni_utf8_string_release(&code);
     jni_utf8_string_release(&filename);
@@ -903,8 +868,6 @@ Java_com_dokar_quickjs_QuickJs_evaluateBytecode(JNIEnv *env, jobject this, jlong
     jlong buf_len = (*env)->GetArrayLength(env, jbuffer);
     jbyte *buffer = (*env)->GetByteArrayElements(env, jbuffer, NULL);
 
-    pthread_mutex_lock(&globals->js_mutex);
-
     update_stack_top_if_not_in_host_call(JS_GetRuntime(context), globals);
 
     // Read buffer
@@ -914,7 +877,6 @@ Java_com_dokar_quickjs_QuickJs_evaluateBytecode(JNIEnv *env, jobject this, jlong
         if (!check_js_context_exception(env, context)) {
             jni_throw_qjs_exception(env, "Cannot read buffer as bytecode.");
         }
-        pthread_mutex_unlock(&globals->js_mutex);
         return -1;
     }
 
@@ -927,7 +889,6 @@ Java_com_dokar_quickjs_QuickJs_evaluateBytecode(JNIEnv *env, jobject this, jlong
         if (!check_js_context_exception(env, context)) {
             jni_throw_qjs_exception(env, "Cannot resolve module bytecode.");
         }
-        pthread_mutex_unlock(&globals->js_mutex);
         return -1;
     }
 
@@ -935,8 +896,6 @@ Java_com_dokar_quickjs_QuickJs_evaluateBytecode(JNIEnv *env, jobject this, jlong
     JSValue value = JS_EvalFunction(context, bytecode);
 
     (*env)->ReleaseByteArrayElements(env, jbuffer, buffer, JNI_ABORT);
-
-    pthread_mutex_unlock(&globals->js_mutex);
 
     return store_evaluate_result(env, context, globals, value);
 }
@@ -1003,10 +962,7 @@ Java_com_dokar_quickjs_QuickJs_invokeJsFunction(JNIEnv *env,
         return;
     }
 
-    pthread_mutex_lock(&globals->js_mutex);
-
     if (globals->created_js_functions == NULL) {
-        pthread_mutex_unlock(&globals->js_mutex);
         jni_throw_qjs_exception(env, "Function not found.");
         return;
     }
@@ -1014,14 +970,12 @@ Java_com_dokar_quickjs_QuickJs_invokeJsFunction(JNIEnv *env,
     size_t size = cvector_size(globals->created_js_functions);
     uint64_t index = (uint64_t) handle;
     if (index >= size) {
-        pthread_mutex_unlock(&globals->js_mutex);
         jni_throw_qjs_exception(env, "Invalid handle: %ld", handle);
         return;
     }
 
     JSValue func = globals->created_js_functions[index];
     if (!JS_IsFunction(context, func)) {
-        pthread_mutex_unlock(&globals->js_mutex);
         jni_throw_qjs_exception(env, "Can't get a valid function.");
         return;
     }
@@ -1046,8 +1000,6 @@ Java_com_dokar_quickjs_QuickJs_invokeJsFunction(JNIEnv *env,
                 check_js_context_exception(env, context);
             }
 
-            pthread_mutex_unlock(&globals->js_mutex);
-
             return;
         }
         argv[i] = item;
@@ -1063,8 +1015,6 @@ Java_com_dokar_quickjs_QuickJs_invokeJsFunction(JNIEnv *env,
 
     // Do nothing with the result
     JS_FreeValue(context, result);
-
-    pthread_mutex_unlock(&globals->js_mutex);
 }
 
 /**
@@ -1092,10 +1042,8 @@ Java_com_dokar_quickjs_QuickJs_releaseJsFunctionByHandles(JNIEnv *env,
     if (handles == NULL) {
         return;
     }
-    pthread_mutex_lock(&globals->js_mutex);
     update_stack_top_if_not_in_host_call(JS_GetRuntime(context), globals);
     release_js_function_by_handles(context, globals, handles, (size_t) count);
-    pthread_mutex_unlock(&globals->js_mutex);
     (*env)->ReleaseLongArrayElements(env, jhandles, handles, JNI_ABORT);
 }
 
@@ -1110,37 +1058,26 @@ Java_com_dokar_quickjs_QuickJs_executePendingJob(JNIEnv *env,
                                                  jlong context_ptr,
                                                  jlong globals_ptr) {
     JSContext *context = context_from_ptr(env, context_ptr);
-    if (context == NULL) {
+    Globals *globals = globals_from_ptr(env, globals_ptr);
+    if (context == NULL || globals == NULL) {
         return JNI_FALSE;
     }
     JSRuntime *runtime = JS_GetRuntime(context);
-    Globals *globals = globals_from_ptr(env, globals_ptr);
-
-    pthread_mutex_lock(&globals->js_mutex);
 
     update_stack_top_if_not_in_host_call(runtime, globals);
     if (check_js_context_exception(env, context)) {
-        pthread_mutex_unlock(&globals->js_mutex);
-
         return JNI_FALSE;
     }
     JSContext *ctx;
     int ret = JS_ExecutePendingJob(runtime, &ctx);
     if (ret == 0) {
-        pthread_mutex_unlock(&globals->js_mutex);
-
         // No jobs
         return JNI_FALSE;
     }
     if (ret < 0) {
         jni_throw_qjs_exception(env, "Failed to execute pending jobs.");
-
-        pthread_mutex_unlock(&globals->js_mutex);
-
         return JNI_FALSE;
     }
-
-    pthread_mutex_unlock(&globals->js_mutex);
 
     return JNI_TRUE;
 }
@@ -1160,12 +1097,10 @@ Java_com_dokar_quickjs_QuickJs_isEvaluateResultPending(JNIEnv *env,
         return JNI_FALSE;
     }
 
-    pthread_mutex_lock(&globals->js_mutex);
     update_stack_top_if_not_in_host_call(JS_GetRuntime(context), globals);
     if (handle < 0 || (uint64_t) handle >= cvector_size(globals->evaluate_result_promises) ||
         !globals->evaluate_result_active[handle]) {
         jni_throw_qjs_exception(env, "Invalid evaluation handle: %ld", handle);
-        pthread_mutex_unlock(&globals->js_mutex);
         return JNI_FALSE;
     }
 
@@ -1174,13 +1109,10 @@ Java_com_dokar_quickjs_QuickJs_isEvaluateResultPending(JNIEnv *env,
         if (!check_js_context_exception(env, context)) {
             jni_throw_qjs_exception(env, "Invalid result promise object.");
         }
-        pthread_mutex_unlock(&globals->js_mutex);
         return JNI_FALSE;
     }
 
-    jboolean pending = JS_PromiseState(context, result_promise) == JS_PROMISE_PENDING;
-    pthread_mutex_unlock(&globals->js_mutex);
-    return pending;
+    return JS_PromiseState(context, result_promise) == JS_PROMISE_PENDING;
 }
 
 /**
@@ -1198,18 +1130,14 @@ Java_com_dokar_quickjs_QuickJs_getEvaluateResultPromiseId(JNIEnv *env,
         return 0;
     }
 
-    pthread_mutex_lock(&globals->js_mutex);
     if (handle < 0 || (uint64_t) handle >= cvector_size(globals->evaluate_result_promises) ||
         !globals->evaluate_result_active[handle]) {
         jni_throw_qjs_exception(env, "Invalid evaluation handle: %ld", handle);
-        pthread_mutex_unlock(&globals->js_mutex);
         return 0;
     }
 
     JSValue result_promise = globals->evaluate_result_promises[handle];
-    jlong promise_id = (jlong) (uintptr_t) JS_VALUE_GET_PTR(result_promise);
-    pthread_mutex_unlock(&globals->js_mutex);
-    return promise_id;
+    return (jlong) (uintptr_t) JS_VALUE_GET_PTR(result_promise);
 }
 
 /**
@@ -1237,23 +1165,17 @@ Java_com_dokar_quickjs_QuickJs_getEvaluateResult(JNIEnv *env,
 
     JSRuntime *runtime = JS_GetRuntime(context);
 
-    pthread_mutex_lock(&globals->js_mutex);
-
     update_stack_top_if_not_in_host_call(runtime, globals);
 
     JSValue result_promise = globals->evaluate_result_promises[handle];
     if (JS_IsUndefined(result_promise)) {
         jni_throw_qjs_exception(env, "Evaluation result has already been released.");
-        pthread_mutex_unlock(&globals->js_mutex);
         return NULL;
     }
     if (!js_is_promise(context, result_promise)) {
         JS_FreeValue(context, result_promise);
         globals->evaluate_result_promises[handle] = JS_UNDEFINED;
         jni_throw_qjs_exception(env, "Invalid result promise object.");
-
-        pthread_mutex_unlock(&globals->js_mutex);
-
         return NULL;
     }
     JSPromiseStateEnum state = JS_PromiseState(context, result_promise);
@@ -1299,8 +1221,6 @@ Java_com_dokar_quickjs_QuickJs_getEvaluateResult(JNIEnv *env,
     JS_FreeValue(context, result_promise);
     globals->evaluate_result_promises[handle] = JS_UNDEFINED;
 
-    pthread_mutex_unlock(&globals->js_mutex);
-
     return result;
 }
 
@@ -1319,7 +1239,6 @@ Java_com_dokar_quickjs_QuickJs_releaseEvaluateResult(JNIEnv *env,
         return;
     }
 
-    pthread_mutex_lock(&globals->js_mutex);
     JS_FreeValue(context, JS_GetException(context));
     if (handle >= 0 && (uint64_t) handle < cvector_size(globals->evaluate_result_promises)) {
         JSValue value = globals->evaluate_result_promises[handle];
@@ -1329,5 +1248,4 @@ Java_com_dokar_quickjs_QuickJs_releaseEvaluateResult(JNIEnv *env,
         }
         globals->evaluate_result_active[handle] = 0;
     }
-    pthread_mutex_unlock(&globals->js_mutex);
 }

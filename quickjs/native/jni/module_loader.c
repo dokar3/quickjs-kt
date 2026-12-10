@@ -42,12 +42,14 @@ static void notify_module_load_failed(JNIEnv *env,
                                       QjsModuleImportType import_type,
                                       const char *module_name) {
     globals->module_load_failure_version++;
+    enter_host_call(globals);
     (*env)->CallVoidMethod(
             env,
             globals->module_loader_host,
             globals->on_module_load_failed_method,
             java_name,
             (jint) import_type);
+    exit_host_call(globals);
     forward_java_exception(
             env, context,
             "Module load failure callback failed for '%s'.", module_name);
@@ -102,12 +104,14 @@ static int notify_module_compiled(JNIEnv *env,
         return 0;
     }
 
+    enter_host_call(globals);
     (*env)->CallVoidMethod(
             env,
             globals->module_loader_host,
             globals->on_module_compiled_method,
             java_name,
             java_bytecode);
+    exit_host_call(globals);
     (*env)->DeleteLocalRef(env, java_bytecode);
     if (forward_java_exception(
             env, context,
@@ -206,12 +210,14 @@ static char *normalize_module_impl(JSContext *context,
         return NULL;
     }
 
+    enter_host_call(globals);
     jstring java_normalized_name = (jstring) (*env)->CallObjectMethod(
             env,
             globals->module_loader_host,
             globals->normalize_module_method,
             java_base_name,
             java_requested_name);
+    exit_host_call(globals);
     (*env)->DeleteLocalRef(env, java_requested_name);
     (*env)->DeleteLocalRef(env, java_base_name);
     if (forward_java_exception(
@@ -489,12 +495,14 @@ static JSModuleDef *load_module(JSContext *context,
         return NULL;
     }
 
+    enter_host_call(globals);
     jobject content = (*env)->CallObjectMethod(
             env,
             globals->module_loader_host,
             globals->load_module_method,
             java_name,
             (jint) import_type);
+    exit_host_call(globals);
     JSModuleDef *definition = NULL;
     uint64_t failure_version = globals->module_load_failure_version;
     if (forward_java_exception(
