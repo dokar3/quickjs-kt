@@ -1,0 +1,17 @@
+package com.dokar.quickjs.bridge
+
+import kotlinx.cinterop.CPointer
+import kotlinx.cinterop.ExperimentalForeignApi
+import quickjs.JSRuntime
+import quickjs.JS_UpdateStackTop
+
+/**
+ * Updates the stack top, unless [insideHostCall]: the calling script is still on the stack,
+ * and moving the top would give that script the whole stack limit again.
+ */
+@OptIn(ExperimentalForeignApi::class)
+internal fun updateStackTop(runtime: CPointer<JSRuntime>?, insideHostCall: Boolean) {
+    if (!insideHostCall) {
+        JS_UpdateStackTop(runtime)
+    }
+}
