@@ -20,8 +20,8 @@
  * Update the stack top, unless a host function is running: its calling script is still on the
  * stack, and moving the top would give that script the whole stack limit again.
  */
-static void update_stack_top(Globals *globals, JSRuntime *runtime) {
-    if (globals->host_call_depth == 0) {
+static void update_stack_top_if_not_in_host_call(JSRuntime *runtime, const Globals *globals) {
+    if (!is_in_host_call(globals)) {
         JS_UpdateStackTop(runtime);
     }
 }
@@ -473,14 +473,15 @@ Java_com_dokar_quickjs_QuickJs_requestInterrupt(JNIEnv *env, jobject this, jlong
 }
 
 JNIEXPORT void JNICALL
-Java_com_dokar_quickjs_QuickJs_updateStackTop(JNIEnv *env, jobject this, jlong runtime_ptr,
-                                              jlong globals_ptr) {
+Java_com_dokar_quickjs_QuickJs_updateStackTopIfNotInHostCall(JNIEnv *env, jobject this,
+                                                             jlong runtime_ptr,
+                                                             jlong globals_ptr) {
     JSRuntime *runtime = runtime_from_ptr(env, runtime_ptr);
     Globals *globals = globals_from_ptr(env, globals_ptr);
     if (runtime == NULL || globals == NULL) {
         return;
     }
-    update_stack_top(globals, runtime);
+    update_stack_top_if_not_in_host_call(runtime, globals);
 }
 
 /**
@@ -611,7 +612,7 @@ jlong store_evaluate_result(JNIEnv *env,
                             Globals *globals,
                             JSValue value) {
     pthread_mutex_lock(&globals->js_mutex);
-    update_stack_top(globals, JS_GetRuntime(context));
+    update_stack_top_if_not_in_host_call(JS_GetRuntime(context), globals);
     if (check_js_context_exception(env, context)) {
         JS_FreeValue(context, value);
         pthread_mutex_unlock(&globals->js_mutex);
@@ -691,7 +692,7 @@ jobject eval(JNIEnv *env, jlong context_ptr,
     // Update the stack top pointer before running the code, otherwise, when calling
     // this in a different thread rather than the initialization, unexpected stack overflow
     // errors may occur.
-    update_stack_top(globals, JS_GetRuntime(context));
+    update_stack_top_if_not_in_host_call(JS_GetRuntime(context), globals);
 
     // Run code
     JSValue value = JS_Eval(
@@ -768,7 +769,7 @@ Java_com_dokar_quickjs_QuickJs_resolveModuleGraphBytecode(JNIEnv *env,
         jni_throw_qjs_exception(env, "Cannot create module graph context.");
         return NULL;
     }
-    update_stack_top(globals, runtime);
+    update_stack_top_if_not_in_host_call(runtime, globals);
     JSValue entry = JS_ReadObject(
             context,
             (uint8_t *) buffer,
@@ -868,7 +869,7 @@ Java_com_dokar_quickjs_QuickJs_evaluate(JNIEnv *env,
     }
 
     pthread_mutex_lock(&globals->js_mutex);
-    update_stack_top(globals, JS_GetRuntime(context));
+    update_stack_top_if_not_in_host_call(JS_GetRuntime(context), globals);
     JSValue value = JS_Eval(
             context,
             code.data,
@@ -904,7 +905,7 @@ Java_com_dokar_quickjs_QuickJs_evaluateBytecode(JNIEnv *env, jobject this, jlong
 
     pthread_mutex_lock(&globals->js_mutex);
 
-    update_stack_top(globals, JS_GetRuntime(context));
+    update_stack_top_if_not_in_host_call(JS_GetRuntime(context), globals);
 
     // Read buffer
     JSValue bytecode = JS_ReadObject(context, (uint8_t *) buffer, buf_len, JS_READ_OBJ_BYTECODE | JS_READ_OBJ_REFERENCE);
@@ -1025,7 +1026,7 @@ Java_com_dokar_quickjs_QuickJs_invokeJsFunction(JNIEnv *env,
         return;
     }
 
-    update_stack_top(globals, JS_GetRuntime(context));
+    update_stack_top_if_not_in_host_call(JS_GetRuntime(context), globals);
 
     // Map args
     int argc = args != NULL ? (*env)->GetArrayLength(env, args) : 0;
@@ -1092,7 +1093,7 @@ Java_com_dokar_quickjs_QuickJs_releaseJsFunctionByHandles(JNIEnv *env,
         return;
     }
     pthread_mutex_lock(&globals->js_mutex);
-    update_stack_top(globals, JS_GetRuntime(context));
+    update_stack_top_if_not_in_host_call(JS_GetRuntime(context), globals);
     release_js_function_by_handles(context, globals, handles, (size_t) count);
     pthread_mutex_unlock(&globals->js_mutex);
     (*env)->ReleaseLongArrayElements(env, jhandles, handles, JNI_ABORT);
@@ -1117,7 +1118,7 @@ Java_com_dokar_quickjs_QuickJs_executePendingJob(JNIEnv *env,
 
     pthread_mutex_lock(&globals->js_mutex);
 
-    update_stack_top(globals, runtime);
+    update_stack_top_if_not_in_host_call(runtime, globals);
     if (check_js_context_exception(env, context)) {
         pthread_mutex_unlock(&globals->js_mutex);
 
@@ -1160,7 +1161,7 @@ Java_com_dokar_quickjs_QuickJs_isEvaluateResultPending(JNIEnv *env,
     }
 
     pthread_mutex_lock(&globals->js_mutex);
-    update_stack_top(globals, JS_GetRuntime(context));
+    update_stack_top_if_not_in_host_call(JS_GetRuntime(context), globals);
     if (handle < 0 || (uint64_t) handle >= cvector_size(globals->evaluate_result_promises) ||
         !globals->evaluate_result_active[handle]) {
         jni_throw_qjs_exception(env, "Invalid evaluation handle: %ld", handle);
@@ -1238,7 +1239,7 @@ Java_com_dokar_quickjs_QuickJs_getEvaluateResult(JNIEnv *env,
 
     pthread_mutex_lock(&globals->js_mutex);
 
-    update_stack_top(globals, runtime);
+    update_stack_top_if_not_in_host_call(runtime, globals);
 
     JSValue result_promise = globals->evaluate_result_promises[handle];
     if (JS_IsUndefined(result_promise)) {

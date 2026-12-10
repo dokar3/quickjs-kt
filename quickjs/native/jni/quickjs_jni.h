@@ -74,6 +74,22 @@ typedef struct {
     pthread_mutex_t js_mutex;
 } Globals;
 
+static inline void enter_host_call(Globals *globals) {
+    if (globals != NULL) {
+        globals->host_call_depth++;
+    }
+}
+
+static inline void exit_host_call(Globals *globals) {
+    if (globals != NULL && globals->host_call_depth > 0) {
+        globals->host_call_depth--;
+    }
+}
+
+static inline int is_in_host_call(const Globals *globals) {
+    return globals != NULL && globals->host_call_depth > 0;
+}
+
 int64_t add_js_function(Globals *globals, JSValue func);
 
 void release_js_function_by_handles(JSContext *context,

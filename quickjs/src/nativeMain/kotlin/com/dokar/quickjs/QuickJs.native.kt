@@ -18,7 +18,7 @@ import com.dokar.quickjs.bridge.objectHandleToStableRef
 import com.dokar.quickjs.bridge.resolveModuleGraph
 import com.dokar.quickjs.bridge.installModuleLoader
 import com.dokar.quickjs.bridge.installPromiseRejectionHandler
-import com.dokar.quickjs.bridge.updateStackTop
+import com.dokar.quickjs.bridge.updateStackTopIfNotInHostCall
 import com.dokar.quickjs.converter.TypeConverter
 import com.dokar.quickjs.converter.TypeConverters
 import com.dokar.quickjs.converter.castValueOr
@@ -265,7 +265,7 @@ actual class QuickJs private constructor(
     actual fun <T> withNativeContext(block: (QuickJsNativeContext) -> T): T {
         return withJsLockSync {
             ensureNotClosed()
-            updateStackTop(runtime, insideHostCall)
+            updateStackTopIfNotInHostCall(runtime, insideHostCall)
             block(
                 QuickJsNativeContext(
                     contextAddress = context.toLong(),

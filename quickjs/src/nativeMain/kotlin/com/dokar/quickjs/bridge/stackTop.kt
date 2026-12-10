@@ -10,7 +10,7 @@ import quickjs.JS_UpdateStackTop
  * and moving the top would give that script the whole stack limit again.
  */
 @OptIn(ExperimentalForeignApi::class)
-internal fun updateStackTop(runtime: CPointer<JSRuntime>?, insideHostCall: Boolean) {
+internal fun updateStackTopIfNotInHostCall(runtime: CPointer<JSRuntime>?, insideHostCall: Boolean) {
     if (!insideHostCall) {
         JS_UpdateStackTop(runtime)
     }
