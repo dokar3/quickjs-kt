@@ -1,6 +1,8 @@
 package com.dokar.quickjs.test
 
 import com.dokar.quickjs.QuickJs
+import com.dokar.quickjs.QuickJsException
+import com.dokar.quickjs.binding.asyncFunction
 import com.dokar.quickjs.binding.define
 import com.dokar.quickjs.binding.function
 import com.dokar.quickjs.quickJs
@@ -9,7 +11,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class MultiRuntimeTest {
@@ -63,6 +67,32 @@ class MultiRuntimeTest {
             evaluate<Int>("foo()")
         }
         assertEquals(2, result)
+    }
+
+    @Test
+    fun crossRuntimeEvaluationIsolatesSessionsAndSupportsReentry() = runTest {
+        val outer = QuickJs.create(Dispatchers.IO)
+        val inner = QuickJs.create(Dispatchers.IO)
+        try {
+            outer.asyncFunction("evalRejectionOnInner") {
+                assertFailsWith<QuickJsException> {
+                    inner.evaluate<Any?>("Promise.reject(new Error('from inner'))")
+                }.message.orEmpty()
+            }
+            inner.asyncFunction("evalOnOuter") {
+                outer.evaluate<Int>("40 + 2")
+            }
+            outer.asyncFunction("roundTripViaInner") {
+                inner.evaluate<Int>("await evalOnOuter()")
+            }
+
+            val innerError = outer.evaluate<String>("await evalRejectionOnInner()")
+            assertContains(innerError, "from inner")
+            assertEquals(42, outer.evaluate<Int>("await roundTripViaInner()"))
+        } finally {
+            inner.close()
+            outer.close()
+        }
     }
 
     private fun initRuntime(

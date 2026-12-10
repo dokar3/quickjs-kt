@@ -7,6 +7,7 @@ import com.dokar.quickjs.quickJs
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -18,12 +19,14 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -43,6 +46,55 @@ class AsyncFunctionsTest {
             asyncFunction("nestedEval") { evaluate<Int>("40 + 2") }
 
             assertEquals(42, evaluate("await nestedEval()"))
+        }
+    }
+
+    @Test
+    fun evaluateInsideInlineAsyncFunction() = runTest {
+        quickJs(Dispatchers.Unconfined) {
+            asyncFunction("nestedEval") { evaluate<Int>("40 + 2") }
+
+            assertEquals(42, evaluate("await nestedEval()"))
+        }
+    }
+
+    @Test
+    fun cancelledNestedEvaluationDoesNotRunAfterWaitingForJsLock() = runTest {
+        withContext(Dispatchers.IO) {
+            quickJs(Dispatchers.IO) {
+                val rootHoldingLock = CompletableDeferred<Unit>()
+                val releaseRoot = CompletableDeferred<Unit>()
+                val nestedStarted = CompletableDeferred<Unit>()
+
+                function("holdJsLock") {
+                    rootHoldingLock.complete(Unit)
+                    runBlocking { releaseRoot.await() }
+                }
+                asyncFunction("spawnCancelledNested") {
+                    coroutineScope {
+                        rootHoldingLock.await()
+                        val nestedJob = launch(Dispatchers.IO) {
+                            nestedStarted.complete(Unit)
+                            evaluate<Any?>("globalThis.ranAfterCancel = true")
+                        }
+                        nestedStarted.await()
+                        delay(50)
+                        nestedJob.cancel()
+                        releaseRoot.complete(Unit)
+                        nestedJob.join()
+                    }
+                }
+
+                val ran = evaluate<Boolean>(
+                    """
+                    const p = spawnCancelledNested();
+                    holdJsLock();
+                    await p;
+                    globalThis.ranAfterCancel === true;
+                    """.trimIndent()
+                )
+                assertFalse(ran, "Cancelled nested evaluation should not execute JS")
+            }
         }
     }
 

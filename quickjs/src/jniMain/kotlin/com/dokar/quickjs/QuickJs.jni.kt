@@ -482,16 +482,17 @@ actual class QuickJs private constructor(
     /** Coordinates evaluation, root-level locking, and interrupt/cancellation translation. */
     private suspend fun evalAndAwait(evalBlock: () -> Long): Any? {
         if (isClosed) qjsError("Already closed.")
-        if (isInBindingCallback(this)) {
-            qjsError("Cannot call evaluate() from within a synchronous binding callback.")
-        }
-        val inheritedSession = coroutineContext[EvaluationSession]
+        val inheritedSession = findEvaluationSession(coroutineContext)
         if (inheritedSession != null) {
             return evalInSession(inheritedSession, isRoot = false, evalBlock = evalBlock)
+        }
+        if (isInBindingCallback(this)) {
+            qjsError("Cannot call evaluate() from within a synchronous binding callback.")
         }
         return rootEvaluationMutex.withLock {
             jobsLock.withLock { evalException = null }
             jsLock.withLock {
+                coroutineContext.ensureActive()
                 if (isClosed) throw CancellationException("Already closed.")
                 // A request made between evaluations may have fired in other JS calls.
                 if (wasInterruptedLocked()) {
@@ -507,7 +508,8 @@ actual class QuickJs private constructor(
                     requestInterruptIfOpen()
                 }
             }
-            evalInSession(EvaluationSession(), isRoot = true, evalBlock = evalBlock, interruptOnCancel = interruptOnCancel)
+            val session = EvaluationSession(owner = this, parent = coroutineContext[EvaluationSession])
+            evalInSession(session, isRoot = true, evalBlock = evalBlock, interruptOnCancel = interruptOnCancel)
         }
     }
 
@@ -523,6 +525,7 @@ actual class QuickJs private constructor(
         try {
             loadModules(session)
             resultHandle = jsLock.withLock {
+                coroutineContext.ensureActive()
                 ensureNotClosed()
                 ensureNotEnded(session)
                 val handle = withEvaluation(session, evaluation) { evalBlock() }
@@ -547,6 +550,7 @@ actual class QuickJs private constructor(
                 handleException(session, evaluation, isRoot)
             }
             val result = jsLock.withLock {
+                coroutineContext.ensureActive()
                 if (isClosed) throw CancellationException("Already closed.")
                 ensureNotEnded(session)
                 withEvaluation(session, evaluation) {
@@ -733,6 +737,7 @@ actual class QuickJs private constructor(
         while (true) {
             val observedProgress = runtimeProgress.value
             val (resultPending, executedJobs) = jsLock.withLock {
+                coroutineContext.ensureActive()
                 if (isClosed) throw CancellationException("Already closed.")
                 ensureNotEnded(session)
                 withEvaluationSession(session) {
@@ -879,7 +884,8 @@ actual class QuickJs private constructor(
     }
 
     /** Loads queued modules using the legacy addModule behavior. */
-    private fun loadModules(session: EvaluationSession) = jsLock.withLock {
+    private suspend fun loadModules(session: EvaluationSession) = jsLock.withLock {
+        coroutineContext.ensureActive()
         ensureNotClosed()
         ensureNotEnded(session)
         withEvaluationSession(session) {
@@ -1137,6 +1143,15 @@ actual class QuickJs private constructor(
         }
     }
 
+    private fun findEvaluationSession(context: CoroutineContext): EvaluationSession? {
+        var session = context[EvaluationSession]
+        while (session != null) {
+            if (session.owner === this) return session
+            session = session.parent
+        }
+        return null
+    }
+
     private fun signalRuntimeProgress() {
         runtimeProgress.update { it + 1 }
     }
@@ -1316,7 +1331,10 @@ actual class QuickJs private constructor(
         var exception: Throwable? = null,
     )
 
-    private class EvaluationSession : AbstractCoroutineContextElement(Key) {
+    private class EvaluationSession(
+        val owner: QuickJs,
+        val parent: EvaluationSession? = null,
+    ) : AbstractCoroutineContextElement(Key) {
         val evaluations = mutableMapOf<Long, EvaluationState>()
         val unhandledRejections = linkedMapOf<Long, Throwable>()
 

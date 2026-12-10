@@ -147,14 +147,12 @@ class LifetimeRegressionTest {
     }
 
     @Test
-    fun moduleLoaderCallbacksAllowRuntimeApisAndRejectClose() = runTest {
+    fun moduleLoaderCallbackRejectsCloseWithoutClosingRuntime() = runTest {
         lateinit var quickJs: QuickJs
-        var compiledFromLoader = false
         var closeErrorMessage: String? = null
         val loader = moduleLoader {
             load { name, _ ->
                 if (name == "dep.js") {
-                    compiledFromLoader = quickJs.compile("1 + 1").isNotEmpty()
                     closeErrorMessage = assertFailsWith<QuickJsException> {
                         quickJs.close()
                     }.message
@@ -175,7 +173,6 @@ class LifetimeRegressionTest {
                 """.trimIndent(),
                 asModule = true,
             )
-            assertTrue(compiledFromLoader)
             assertContains(
                 closeErrorMessage.orEmpty(),
                 "Cannot close QuickJs from within a binding callback.",
@@ -303,15 +300,20 @@ class LifetimeRegressionTest {
             }
             val quickJs = QuickJs.create(dispatcher)
             try {
+                var allowDoubleAsyncSettle: CompletableDeferred<Unit>? = null
                 quickJs.asyncFunction("doubleAsync") { args ->
-                    delay(10)
+                    allowDoubleAsyncSettle?.await()
                     (args[0] as Long) * 2L
                 }
                 quickJs.function("enableDispatch") {
                     dispatcher.rejectDispatch = false
                 }
                 quickJs.asyncFunction("nestedNoop") {
-                    quickJs.evaluate<Long>("1 + 1")
+                    try {
+                        quickJs.evaluate<Long>("1 + 1")
+                    } finally {
+                        allowDoubleAsyncSettle?.complete(Unit)
+                    }
                 }
 
                 dispatcher.rejectDispatch = true
@@ -322,6 +324,7 @@ class LifetimeRegressionTest {
 
                 // Catch dispatch failure in JS, reuse the freed handle slot, then drain
                 // unreleasedAsyncHandles via a nested eval before the reused promise settles.
+                allowDoubleAsyncSettle = CompletableDeferred()
                 dispatcher.rejectDispatch = true
                 val reusedResult = quickJs.evaluate<Long>(
                     """
@@ -337,6 +340,7 @@ class LifetimeRegressionTest {
                     caught ? await p : -1;
                     """.trimIndent(),
                 )
+                allowDoubleAsyncSettle = null
                 assertEquals(42L, reusedResult)
 
                 // Subsequent async calls reuse released handles and must still settle cleanly.

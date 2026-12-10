@@ -21,7 +21,6 @@ import quickjs.JS_NewAtom
 import quickjs.JS_TAG_NULL
 import quickjs.JS_TAG_OBJECT
 import quickjs.JS_TAG_UNINITIALIZED
-import quickjs.JS_UpdateStackTop
 import quickjs.JsValueGetNormTag
 import quickjs.JsValueGetPtr
 import quickjs.QJSValue
@@ -137,8 +136,11 @@ private fun CValue<QJSValue>.unwrapIfWrapped(context: CPointer<JSContext>): CVal
 }
 
 @OptIn(ExperimentalForeignApi::class)
-internal fun executePendingJob(runtime: CPointer<JSRuntime>): ExecuteJobResult = memScoped {
-    JS_UpdateStackTop(runtime)
+internal fun executePendingJob(
+    runtime: CPointer<JSRuntime>,
+    insideHostCall: Boolean,
+): ExecuteJobResult = memScoped {
+    updateStackTopIfNotInHostCall(runtime, insideHostCall)
     val ctx = alloc<CPointerVar<JSContext>>()
     val ret = JS_ExecutePendingJob(runtime, ctx.ptr)
     if (ret < 0) {
