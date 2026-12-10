@@ -4,6 +4,10 @@
 #include "js_value_util.h"
 #include "log_util.h"
 
+// js_array_join() copies outside the runtime's memory limit, so it joins no more than this
+#define JS_ARRAY_JOIN_MAX_ELEMENTS 4096
+#define JS_ARRAY_JOIN_MAX_BYTES (1024 * 1024)
+
 char *js_array_join(JSContext *context, JSValue array, const char *separator) {
     if (!JS_IsArray(context, array) || separator == NULL) {
         return NULL;
@@ -11,12 +15,20 @@ char *js_array_join(JSContext *context, JSValue array, const char *separator) {
 
     JSValue js_len = JS_GetPropertyStr(context, array, "length");
     int64_t length;
-    JS_ToInt64(context, &length, js_len);
+    int no_length = JS_IsException(js_len) || JS_ToInt64(context, &length, js_len) < 0;
     JS_FreeValue(context, js_len);
+    if (no_length) {
+        // A Proxy of an array can throw here
+        JS_FreeValue(context, JS_GetException(context));
+        return NULL;
+    }
 
     if (length < 0) {
         fprintf(stderr, "Failed to get array length\n");
         return NULL;
+    }
+    if (length > JS_ARRAY_JOIN_MAX_ELEMENTS) {
+        length = JS_ARRAY_JOIN_MAX_ELEMENTS;
     }
 
     if (length == 0) {
@@ -41,6 +53,15 @@ char *js_array_join(JSContext *context, JSValue array, const char *separator) {
         if (line == NULL) {
             JS_FreeValue(context, JS_GetException(context));
             len = 0;
+        }
+        if (total_len + len > JS_ARRAY_JOIN_MAX_BYTES) {
+            // This line and the ones after it are left out
+            if (line != NULL) {
+                JS_FreeCString(context, line);
+            }
+            JS_FreeValue(context, element);
+            length = i;
+            break;
         }
         parts[i] = malloc(len + 1);
         if (parts[i] == NULL) {
@@ -238,10 +259,10 @@ void js_error_stack(JSContext *context, JSValue error, char **out) {
         return;
     }
 
-    // Older QuickJS builds expose the stack as an array of frames
-    char *joined = js_array_join(context, stack, "\n");
-    if (joined != NULL) {
-        *out = joined;
+    // Older QuickJS builds expose the stack as an array of frames. One that cannot be joined is
+    // left out: as a string the engine would join it without the limits
+    if (JS_IsArray(context, stack)) {
+        *out = js_array_join(context, stack, "\n");
     } else if (!JS_IsUndefined(stack) && !JS_IsNull(stack)) {
         const char *str = JS_ToCString(context, stack);
         if (str != NULL) {
