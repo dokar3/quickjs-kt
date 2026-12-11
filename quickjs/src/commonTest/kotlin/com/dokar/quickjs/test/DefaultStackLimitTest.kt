@@ -8,9 +8,7 @@ import kotlin.test.Test
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
-/** A runtime whose `maxStackSize` is never assigned has the documented default of 256 KB. */
 class DefaultStackLimitTest {
-    /** How deep a script can recurse before the engine stops it. */
     private val depthScript = """
         (function () {
             let depth = 0;

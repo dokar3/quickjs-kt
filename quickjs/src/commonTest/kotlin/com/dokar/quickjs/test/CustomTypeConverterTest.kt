@@ -2,6 +2,7 @@ package com.dokar.quickjs.test
 
 import com.dokar.quickjs.binding.JsObject
 import com.dokar.quickjs.binding.asyncFunction
+import com.dokar.quickjs.binding.define
 import com.dokar.quickjs.binding.function
 import com.dokar.quickjs.binding.toJsObject
 import com.dokar.quickjs.converter.JsObjectConverter
@@ -42,6 +43,38 @@ class CustomTypeConverterTest {
                 """.trimIndent()
             )
             assertEquals(expected, asyncResult)
+        }
+    }
+
+    // https://github.com/dokar3/quickjs-kt/issues/127
+    @Test
+    fun customClassesInUntypedAndNestedAsyncFunctions() = runTest {
+        quickJs {
+            addTypeConverters(FetchParamsConverter, FetchResponseConverter)
+            asyncFunction<FetchResponse>("fetchGlobal") {
+                FetchResponse(ok = true, body = "Hello global")
+            }
+            define("host") {
+                asyncFunction<FetchResponse>("fetchUntyped") {
+                    FetchResponse(ok = true, body = "Hello untyped")
+                }
+                asyncFunction<FetchParams, FetchResponse>("fetch") { args ->
+                    FetchResponse(ok = true, body = "Hello from ${args.url}")
+                }
+            }
+
+            assertEquals(
+                FetchResponse(ok = true, body = "Hello global"),
+                evaluate<FetchResponse>("await fetchGlobal()"),
+            )
+            assertEquals(
+                FetchResponse(ok = true, body = "Hello untyped"),
+                evaluate<FetchResponse>("await host.fetchUntyped()"),
+            )
+            assertEquals(
+                FetchResponse(ok = true, body = "Hello from https://example.com"),
+                evaluate<FetchResponse>("""await host.fetch({url: "https://example.com", method: "GET"})"""),
+            )
         }
     }
 }

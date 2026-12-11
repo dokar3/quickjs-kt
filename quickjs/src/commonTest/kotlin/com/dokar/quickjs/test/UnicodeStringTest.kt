@@ -9,18 +9,14 @@ import com.dokar.quickjs.moduleLoader
 import com.dokar.quickjs.quickJs
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
-import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
-/**
- * Verifies that valid Unicode survives every bridge path between Kotlin and QuickJS.
- */
 class UnicodeStringTest {
     private val unicodeText = "ASCII 中文 e\u0301 😀 👩‍💻"
 
-    /** Verifies source, result, supplementary-plane identifiers, and bytecode. */
     @Test
     fun evaluateAndBytecodePreserveUnicode() = runTest {
         quickJs {
@@ -32,7 +28,6 @@ class UnicodeStringTest {
         }
     }
 
-    /** Verifies binding names, property names, arguments, results, and nested object keys. */
     @Test
     fun bindingsAndObjectsPreserveUnicode() = runTest {
         quickJs {
@@ -64,14 +59,13 @@ class UnicodeStringTest {
         }
     }
 
-    /** Verifies Unicode propagation in JavaScript and Kotlin exception messages. */
     @Test
     fun exceptionsPreserveUnicode() = runTest {
         quickJs {
             val jsError = assertFailsWith<QuickJsException> {
                 evaluate<Any?>("throw new Error('$unicodeText')")
             }
-            assertContains(jsError.message.orEmpty(), unicodeText)
+            assertEquals("Error: $unicodeText", jsError.message?.substringBefore('\n'))
 
             function("抛出😀") { error(unicodeText) }
             val kotlinError = assertFailsWith<IllegalStateException> {
@@ -81,7 +75,6 @@ class UnicodeStringTest {
         }
     }
 
-    /** Verifies Unicode in module names, module source, and compilation callbacks. */
     @Test
     fun moduleLoaderPreservesUnicode() = runTest {
         val moduleName = "模块😀"
@@ -117,29 +110,37 @@ class UnicodeStringTest {
         assertEquals(listOf(moduleName), compiled)
     }
 
-    /** A zero character, and lone surrogates beside characters of every UTF-8 length. */
     private val unitTexts = listOf("a\u0000b", "é€😀\uD83D", "\uDE00a")
 
     private fun units(text: String) = text.map { it.code }
 
     private fun fromUnits(text: String) = "String.fromCharCode(${units(text).joinToString()})"
 
-    /** Verifies that text from JavaScript keeps every UTF-16 unit. */
     @Test
     fun javaScriptTextKeepsZeroCharactersAndLoneSurrogates() = runTest {
         quickJs {
             for (text in unitTexts) {
                 assertEquals(units(text), units(evaluate<String>(fromUnits(text))))
 
-                val error = assertFailsWith<QuickJsException> {
+                val returnedError = assertIs<QuickJsException>(
+                    evaluate<Any?>("new Error(${fromUnits(text)})"),
+                )
+                assertEquals(
+                    units("Error: $text"),
+                    units(returnedError.message.orEmpty().substringBefore('\n')),
+                )
+
+                val thrownError = assertFailsWith<QuickJsException> {
                     evaluate<Any?>("throw new Error(${fromUnits(text)})")
                 }
-                assertContains(error.message.orEmpty(), text)
+                assertEquals(
+                    units("Error: $text"),
+                    units(thrownError.message.orEmpty().substringBefore('\n')),
+                )
             }
         }
     }
 
-    /** Verifies that text from Kotlin keeps every UTF-16 unit. */
     @Test
     fun kotlinTextKeepsZeroCharactersAndLoneSurrogates() = runTest {
         quickJs {

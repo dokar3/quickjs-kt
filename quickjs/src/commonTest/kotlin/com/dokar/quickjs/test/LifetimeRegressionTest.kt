@@ -24,7 +24,6 @@ import kotlinx.coroutines.withContext
 import kotlin.concurrent.Volatile
 import kotlin.coroutines.CoroutineContext
 import kotlin.test.Test
-import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
@@ -47,9 +46,9 @@ class LifetimeRegressionTest {
             }
 
             val closeError = outer.evaluate<String>("enterInnerRuntime()")
-            assertContains(
-                closeError,
+            assertEquals(
                 "Cannot close QuickJs from within a binding callback.",
+                closeError,
             )
             assertFalse(outer.isClosed)
             assertEquals(3L, outer.evaluate<Long>("1 + 2"))
@@ -70,9 +69,9 @@ class LifetimeRegressionTest {
             val error = assertFailsWith<QuickJsException> {
                 quickJs.evaluate<Any?>("closeFromBinding()")
             }
-            assertContains(
-                error.message.orEmpty(),
+            assertEquals(
                 "Cannot close QuickJs from within a binding callback.",
+                error.message?.substringBefore('\n'),
             )
             assertFalse(quickJs.isClosed)
             assertEquals(3L, quickJs.evaluate<Long>("1 + 2"))
@@ -136,9 +135,9 @@ class LifetimeRegressionTest {
             val error = assertFailsWith<QuickJsException> {
                 quickJs.evaluate<Any?>("evalFromBinding()")
             }
-            assertContains(
-                error.message.orEmpty(),
+            assertEquals(
                 "Cannot call evaluate() from within a synchronous binding callback.",
+                error.message?.substringBefore('\n'),
             )
             assertEquals(3L, quickJs.evaluate<Long>("1 + 2"))
         } finally {
@@ -173,9 +172,9 @@ class LifetimeRegressionTest {
                 """.trimIndent(),
                 asModule = true,
             )
-            assertContains(
-                closeErrorMessage.orEmpty(),
+            assertEquals(
                 "Cannot close QuickJs from within a binding callback.",
+                closeErrorMessage,
             )
             assertFalse(quickJs.isClosed)
             assertEquals(42L, captured)
@@ -235,7 +234,6 @@ class LifetimeRegressionTest {
                     }
                 }
 
-                // Warm up
                 assertEquals(2L, quickJs.evaluate<Long>("await okAsync(1)"))
                 quickJs.gc()
                 val baselineObjCount = quickJs.memoryUsage.objCount
@@ -320,7 +318,7 @@ class LifetimeRegressionTest {
                 val error = assertFailsWith<IllegalStateException> {
                     quickJs.evaluate<Any?>("await doubleAsync(1)")
                 }
-                assertContains(error.message.orEmpty(), "Dispatcher rejected task.")
+                assertEquals("Dispatcher rejected task.", error.message)
 
                 // Catch dispatch failure in JS, reuse the freed handle slot, then drain
                 // unreleasedAsyncHandles via a nested eval before the reused promise settles.

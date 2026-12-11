@@ -11,7 +11,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
-import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
@@ -20,50 +19,34 @@ class MultiRuntimeTest {
     @OptIn(ExperimentalStdlibApi::class)
     @Test
     fun runMultipleRuntimes() = runTest {
-        runAndVerify(coroutineContext[CoroutineDispatcher]!!)
+        val apps = createApps()
+        val results = evaluateApps(apps, coroutineContext[CoroutineDispatcher]!!)
+
+        for (i in apps.indices) {
+            assertEquals(apps[i].name, results[i].name)
+            assertEquals(apps[i].version, results[i].version)
+            assertTrue(apps[i].launched)
+        }
     }
 
     @Test
     fun runMultipleRuntimesInMultiThreads() = runTest {
-        runAndVerify(Dispatchers.IO)
-    }
-
-    private suspend fun runAndVerify(dispatcher: CoroutineDispatcher) {
-        val apps = List(10) {
-            App(
-                name = "App $it",
-                version = "1.0.$it"
-            )
-        }
-
-        val runtimes = apps.map { initRuntime(it, dispatcher) }
+        val apps = createApps()
+        val results = evaluateApps(apps, Dispatchers.IO)
 
         for (i in apps.indices) {
-            val app = apps[i]
-            val runtime = runtimes[i]
-            assertEquals(app.name, runtime.evaluate("app.name"))
-            assertEquals(app.version, runtime.evaluate("app.version"))
-            runtime.evaluate<Any?>("app.launch()")
-            assertTrue(app.launched)
+            assertEquals(apps[i].name, results[i].name)
+            assertEquals(apps[i].version, results[i].version)
+            assertTrue(apps[i].launched)
         }
-
-        runtimes.forEach { it.close() }
     }
 
     // https://github.com/dokar3/quickjs-kt/issues/136
     @Test
     fun nestedQuickJsBlocks() = runTest {
-        // Shared global states should be reference-counted to support nested DSL blocks.
         val result = quickJs {
-            @OptIn(com.dokar.quickjs.ExperimentalQuickJsApi::class)
-            function("foo") {
-                2
-            }
-            quickJs {
-                // The inner instance is closed here, but the outer one should remain functional.
-            }
-            // Verify that closing one instance doesn't affect another by clearing
-            // the global JavaVM cache or other shared native states.
+            function("foo") { 2 }
+            quickJs {}
             evaluate<Int>("foo()")
         }
         assertEquals(2, result)
@@ -87,11 +70,35 @@ class MultiRuntimeTest {
             }
 
             val innerError = outer.evaluate<String>("await evalRejectionOnInner()")
-            assertContains(innerError, "from inner")
+            assertEquals("Error: from inner", innerError.substringBefore('\n'))
             assertEquals(42, outer.evaluate<Int>("await roundTripViaInner()"))
         } finally {
             inner.close()
             outer.close()
+        }
+    }
+
+    private fun createApps() = List(10) {
+        App(
+            name = "App $it",
+            version = "1.0.$it",
+        )
+    }
+
+    private suspend fun evaluateApps(
+        apps: List<App>,
+        dispatcher: CoroutineDispatcher,
+    ): List<AppEvalResult> {
+        val runtimes = apps.map { initRuntime(it, dispatcher) }
+        return try {
+            runtimes.map { runtime ->
+                val name = runtime.evaluate<String>("app.name")
+                val version = runtime.evaluate<String>("app.version")
+                runtime.evaluate<Any?>("app.launch()")
+                AppEvalResult(name = name, version = version)
+            }
+        } finally {
+            runtimes.forEach { it.close() }
         }
     }
 
@@ -116,5 +123,10 @@ class MultiRuntimeTest {
         val name: String,
         val version: String,
         var launched: Boolean = false,
+    )
+
+    private data class AppEvalResult(
+        val name: String,
+        val version: String,
     )
 }

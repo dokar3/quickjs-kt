@@ -1,10 +1,11 @@
 package com.dokar.quickjs.test
 
+import com.dokar.quickjs.QuickJsException
 import com.dokar.quickjs.quickJs
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
 
 class CompileTest {
     @Test
@@ -18,7 +19,7 @@ class CompileTest {
     @Test
     fun evaluateMalformedBytecode() = runTest {
         quickJs {
-            assertFails { evaluate(byteArrayOf(0, 1, 2, 3, 4)) }
+            assertFailsWith<QuickJsException> { evaluate(byteArrayOf(0, 1, 2, 3, 4)) }
         }
     }
 }

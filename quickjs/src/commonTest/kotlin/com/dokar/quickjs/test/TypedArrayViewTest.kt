@@ -6,7 +6,6 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 
-/** A typed array that shows a part of a buffer arrives in Kotlin as that part only. */
 @OptIn(ExperimentalUnsignedTypes::class)
 class TypedArrayViewTest {
     @Test
@@ -28,7 +27,6 @@ class TypedArrayViewTest {
                 ubyteArrayOf(),
                 evaluate<UByteArray>("new Uint8Array([1, 2]).subarray(2)"),
             )
-            // The whole of a buffer
             assertContentEquals(
                 ubyteArrayOf(1u, 2u, 255u),
                 evaluate<UByteArray>("new Uint8Array([1, 2, 255])"),

@@ -6,9 +6,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
-import kotlin.test.assertContains
 import kotlin.test.assertEquals
-import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -18,9 +17,8 @@ class AsyncErrorHandlingTest {
         quickJs {
             asyncFunction("fetch") { error("Error occurred") }
 
-            assertFails { evaluate("await fetch()") }.also {
-                assertContains(it.message!!, "Error occurred")
-            }
+            val error = assertFailsWith<IllegalStateException> { evaluate("await fetch()") }
+            assertEquals("Error occurred", error.message)
         }
     }
 
@@ -29,9 +27,8 @@ class AsyncErrorHandlingTest {
         quickJs {
             asyncFunction("fetch") { error("Error occurred") }
 
-            assertFails { evaluate("fetch()") }.also {
-                assertContains(it.message!!, "Error occurred")
-            }
+            val error = assertFailsWith<IllegalStateException> { evaluate("fetch()") }
+            assertEquals("Error occurred", error.message)
         }
     }
 
@@ -76,6 +73,26 @@ class AsyncErrorHandlingTest {
     }
 
     @Test
+    fun jsAsyncFunctionPromiseCatch() = runTest {
+        quickJs {
+            val result = evaluate<String>(
+                """
+                    async function doSomething() {
+                        throw Error("test error");
+                    }
+
+                    let errorMessage = null;
+                    await doSomething().catch((e) => {
+                        errorMessage = e.message;
+                    });
+                    errorMessage;
+                """.trimIndent()
+            )
+            assertEquals("test error", result)
+        }
+    }
+
+    @Test
     fun jobCancelingWithUncaughtNoAwait() = runTest {
         quickJs {
             var isDelayed = false
@@ -86,11 +103,10 @@ class AsyncErrorHandlingTest {
                 isDelayed = true
             }
 
-            assertFails {
+            val error = assertFailsWith<IllegalStateException> {
                 evaluate("delay(); fetch();")
-            }.also {
-                assertContains(it.message!!, "Error occurred")
             }
+            assertEquals("Error occurred", error.message)
             assertFalse(isDelayed)
         }
     }
@@ -106,11 +122,10 @@ class AsyncErrorHandlingTest {
                 isDelayed = true
             }
 
-            assertFails {
+            val error = assertFailsWith<IllegalStateException> {
                 evaluate("delay(); await fetch();")
-            }.also {
-                assertContains(it.message!!, "Error occurred")
             }
+            assertEquals("Error occurred", error.message)
             assertFalse(isDelayed)
         }
     }
@@ -126,11 +141,10 @@ class AsyncErrorHandlingTest {
                 isDelayed = true
             }
 
-            assertFails {
+            val error = assertFailsWith<IllegalStateException> {
                 evaluate("await Promise.all([delay(), fetch()]);")
-            }.also {
-                assertContains(it.message!!, "Error occurred")
             }
+            assertEquals("Error occurred", error.message)
             assertFalse(isDelayed)
         }
     }
@@ -155,19 +169,23 @@ class AsyncErrorHandlingTest {
     fun typeMappingErrorInAsyncFunc() = runTest {
         quickJs {
             var delayed = false
+            val unsupported = Any()
 
-            asyncFunction("fetch") { Any() }
+            asyncFunction("fetch") { unsupported }
 
             asyncFunction("delay") {
                 delay(100)
                 delayed = true
             }
 
-            assertFails {
+            val error = assertFailsWith<IllegalStateException> {
                 evaluate("fetch(); delay();")
-            }.also {
-                assertContains(it.message!!, "Cannot find the kotlin type of object")
             }
+            assertEquals(
+                "Cannot find the kotlin type of object $unsupported (${unsupported::class}), " +
+                    "did you forget to add a type converter for it?",
+                error.message,
+            )
             assertFalse(delayed)
         }
     }
@@ -188,7 +206,12 @@ class AsyncErrorHandlingTest {
                     result;
                 """.trimIndent()
             )
-            assertContains(result, "Cannot convert")
+            val message = result.substringBefore('\n')
+            assertTrue(
+                message == "TypeError: Cannot convert java type 'java.lang.Object' to a js value." ||
+                    message == "Cannot convert kotlin type 'kotlin.Any' to a js value.",
+                "Unexpected error message: $message",
+            )
         }
     }
 
@@ -210,7 +233,7 @@ class AsyncErrorHandlingTest {
                     result;
                 """.trimIndent()
             )
-            assertContains(result, "out of memory")
+            assertEquals("InternalError: out of memory", result)
         }
     }
 
@@ -218,9 +241,10 @@ class AsyncErrorHandlingTest {
     fun evaluateAfterUnhandledAsyncRejection() = runTest {
         quickJs(Dispatchers.Default) {
             asyncFunction("alwaysFails") { error("Expected rejection") }
-            assertFails {
+            val error = assertFailsWith<IllegalStateException> {
                 evaluate<Any?>("alwaysFails()")
             }
+            assertEquals("Expected rejection", error.message)
             assertEquals(2, evaluate<Int>("1 + 1"))
         }
     }

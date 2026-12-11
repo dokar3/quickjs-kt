@@ -64,7 +64,6 @@ private inline fun <reified T : Any?> castValueOrThrow(
     value: Any?,
     expectedType: KType,
 ): T {
-    Result.success(2).getOrElse { error("") }
     return castValueOr<T>(
         value,
         expectedType
