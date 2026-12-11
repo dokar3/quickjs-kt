@@ -7,122 +7,116 @@ import com.dokar.quickjs.binding.function
 import com.dokar.quickjs.quickJs
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
-import kotlin.test.assertContains
 import kotlin.test.assertEquals
-import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
-import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class EvalErrorsTest {
     @Test
     fun evalWithSyntaxError() = runTest {
-        assertFails {
+        val error = assertFailsWith<QuickJsException> {
             quickJs {
                 evaluate<Any?>("fn test() {}", filename = "syntax.js")
             }
-        }.also {
-            assertEquals(QuickJsException::class, it::class)
-            assertContains(it.message!!, "SyntaxError")
-            assertEquals("syntax.js", (it as QuickJsException).fileName)
-            assertEquals(1, it.lineNumber)
         }
+        assertEquals(QuickJsException::class, error::class)
+        assertEquals("SyntaxError: expecting ';'", error.message?.substringBefore('\n'))
+        assertEquals("syntax.js", error.fileName)
+        assertEquals(1, error.lineNumber)
+        assertEquals(4, error.columnNumber)
     }
 
     @Test
     fun evalWithTypeError() = runTest {
-        assertFails {
+        val error = assertFailsWith<QuickJsException> {
             quickJs {
                 evaluate<Any?>("const x = 0; x();")
             }
-        }.also {
-            assertEquals(QuickJsException::class, it::class)
-            assertContains(it.message!!, "TypeError")
         }
+        assertEquals(QuickJsException::class, error::class)
+        assertEquals("TypeError: not a function", error.message?.substringBefore('\n'))
     }
 
     @Test
     fun evalWithReferenceError() = runTest {
-        assertFails {
+        val error = assertFailsWith<QuickJsException> {
             quickJs {
                 evaluate<Any?>("x + y")
             }
-        }.also {
-            assertEquals(QuickJsException::class, it::class)
-            assertContains(it.message!!, "ReferenceError")
         }
+        assertEquals(QuickJsException::class, error::class)
+        assertEquals("ReferenceError: 'x' is not defined", error.message?.substringBefore('\n'))
     }
 
     @Test
     fun evalThrowArbitrary() = runTest {
-        assertFails {
+        val stringError = assertFailsWith<QuickJsException> {
             quickJs {
                 evaluate<Any?>("throw 'Bad'")
             }
-        }.also {
-            assertEquals(QuickJsException::class, it::class)
-            assertEquals("Bad", it.message)
-            assertNull((it as QuickJsException).fileName)
         }
-        assertFails {
+        assertEquals(QuickJsException::class, stringError::class)
+        assertEquals("Bad", stringError.message)
+        assertNull(stringError.fileName)
+
+        val numberError = assertFailsWith<QuickJsException> {
             quickJs {
                 evaluate<Any?>("throw 1")
             }
-        }.also {
-            assertEquals(QuickJsException::class, it::class)
-            assertEquals("1", it.message)
         }
+        assertEquals(QuickJsException::class, numberError::class)
+        assertEquals("1", numberError.message)
     }
 
     @Test
     fun evalThrowCustomErrors() = runTest {
-        assertFails {
+        val error = assertFailsWith<QuickJsException> {
             quickJs {
                 evaluate<Any?>("throw new Error('Something wrong')")
             }
-        }.also {
-            assertEquals(QuickJsException::class, it::class)
-            assertContains(it.message!!, "Something wrong")
         }
+        assertEquals(QuickJsException::class, error::class)
+        assertEquals("Error: Something wrong", error.message?.substringBefore('\n'))
     }
 
     @Test
     fun evalErrorHasLocationAndStack() = runTest {
-        assertFails {
+        val error = assertFailsWith<QuickJsException> {
             quickJs {
                 evaluate<Any?>(
                     code = "function boom() {\n  throw new Error('Something wrong');\n}\nboom();",
                     filename = "app.js",
                 )
             }
-        }.also {
-            val error = it as QuickJsException
-            assertEquals("app.js", error.fileName)
-            assertEquals(2, error.lineNumber)
-            assertNotNull(error.columnNumber)
-            assertContains(error.stack!!, "boom")
         }
+        assertEquals("app.js", error.fileName)
+        assertEquals(2, error.lineNumber)
+        assertEquals(18, error.columnNumber)
+        assertEquals(
+            "    at boom (app.js:2:18)\n    at <eval> (app.js:4:5)\n",
+            error.stack,
+        )
     }
 
     @Test
     fun evalAfterClosed() = runTest {
-        assertFails {
+        val error = assertFailsWith<QuickJsException> {
             val quickJs = quickJs { this }
             quickJs.evaluate("1 + 2")
         }
+        assertEquals("Already closed.", error.message)
     }
 
     @Test
     fun evalWithFunctionCallErrors() = runTest {
-        assertFails {
+        val error = assertFailsWith<IllegalStateException> {
             quickJs {
                 function("call") { error("Something wrong") }
                 evaluate<Any?>("call()")
             }
-        }.also {
-            assertContains(it.message!!, "Something wrong")
         }
+        assertEquals("Something wrong", error.message)
     }
 
     @Test
@@ -169,7 +163,11 @@ class EvalErrorsTest {
                 asModule = true,
             )
 
-            assertTrue(caughtName.orEmpty().endsWith("IllegalArgumentException"))
+            assertTrue(
+                caughtName == "java.lang.IllegalArgumentException" ||
+                    caughtName == "kotlin.IllegalArgumentException",
+                "Unexpected exception name: $caughtName",
+            )
             assertEquals("boom", caughtMessage)
         }
     }
@@ -238,15 +236,16 @@ class EvalErrorsTest {
                 function("launch") { error("Call not allowed") }
             }
 
-            assertFails { evaluate<Any?>("app.version") }.also {
-                assertContains(it.message!!, "Get not allowed")
+            val getError = assertFailsWith<IllegalStateException> { evaluate<Any?>("app.version") }
+            assertEquals("Get not allowed", getError.message)
+
+            val setError = assertFailsWith<IllegalStateException> {
+                evaluate<Any?>("app.version = '1.0.0'")
             }
-            assertFails { evaluate<Any?>("app.version = '1.0.0'") }.also {
-                assertContains(it.message!!, "Set not allowed")
-            }
-            assertFails { evaluate<Any?>("app.launch()") }.also {
-                assertContains(it.message!!, "Call not allowed")
-            }
+            assertEquals("Set not allowed", setError.message)
+
+            val callError = assertFailsWith<IllegalStateException> { evaluate<Any?>("app.launch()") }
+            assertEquals("Call not allowed", callError.message)
         }
     }
 }

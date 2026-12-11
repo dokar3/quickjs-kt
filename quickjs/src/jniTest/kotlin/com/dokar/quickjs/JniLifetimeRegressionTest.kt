@@ -6,7 +6,6 @@ import com.dokar.quickjs.binding.function
 import kotlinx.coroutines.test.runTest
 import java.lang.ref.WeakReference
 import kotlin.test.Test
-import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
@@ -27,7 +26,7 @@ class JniLifetimeRegressionTest {
                 )
             }
 
-            assertContains(failure.message.orEmpty(), "primitive getter failure")
+            assertEquals("primitive getter failure", failure.message)
         }
     }
 

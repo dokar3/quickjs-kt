@@ -1,5 +1,6 @@
 package com.dokar.quickjs.test
 
+import com.dokar.quickjs.QuickJsException
 import com.dokar.quickjs.binding.JsObject
 import com.dokar.quickjs.binding.canBeCalledAsSuspend
 import com.dokar.quickjs.binding.define
@@ -12,7 +13,7 @@ import kotlin.reflect.KType
 import kotlin.reflect.typeOf
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -24,9 +25,9 @@ class ReflectionBindingTest {
             define("instance", TestClass::class.java, instance)
             assertTrue(evaluate("instance.privateField === undefined"))
             assertEquals(instance.publicField, evaluate("instance.publicField"))
-            assertFails { evaluate("instance.privateFunc()") }
+            val error = assertFailsWith<QuickJsException> { evaluate("instance.privateFunc()") }
+            assertEquals("TypeError: not a function", error.message?.substringBefore('\n'))
             assertEquals(instance.publicFunc(), evaluate("instance.publicFunc()"))
-
         }
     }
 
@@ -52,18 +53,34 @@ class ReflectionBindingTest {
             define<Functions>("functions", instance)
             evaluate<Any?>(
                 """
-                    functions.boolean(false)
-                    functions.int(0)
-                    functions.long(0)
-                    functions.float(1.0)
-                    functions.double(1.0)
-                    functions.string("")
+                    functions.boolean(true)
+                    functions.int(1)
+                    functions.long(2)
+                    functions.float(1.5)
+                    functions.double(2.5)
+                    functions.string("hi")
                     functions.array([1, 2])
-                    functions.set(new Set())
-                    functions.map(new Map())
-                    functions.objects({})
-                    functions.multiple(0, 1, 2, "string", [])
+                    functions.set(new Set([3]))
+                    functions.map(new Map([["a", 1]]))
+                    functions.objects({ b: 2 })
+                    functions.multiple(0, 1, 2.5, "string", [4])
                 """.trimIndent()
+            )
+            assertEquals(
+                listOf<Pair<String, Any?>>(
+                    "boolean" to true,
+                    "int" to 1,
+                    "long" to 2L,
+                    "float" to 1.5f,
+                    "double" to 2.5,
+                    "string" to "hi",
+                    "array" to listOf(1L, 2L),
+                    "set" to setOf(3L),
+                    "map" to mapOf("a" to 1L),
+                    "objects" to mapOf("b" to 2L),
+                    "multiple" to listOf(0, 1L, 2.5f, "string", listOf(4L)),
+                ),
+                instance.calls,
             )
         }
     }
@@ -117,19 +134,23 @@ class ReflectionBindingTest {
         }
     }
 
-    @Suppress("unused", "UNUSED_PARAMETER")
+    @Suppress("unused")
     private class Functions {
-        fun boolean(arg: Boolean) {}
-        fun int(arg: Int) {}
-        fun long(arg: Long) {}
-        fun float(arg: Float) {}
-        fun double(arg: Double) {}
-        fun string(arg: String) {}
-        fun array(arg: List<Any?>) {}
-        fun set(arg: Set<*>) {}
-        fun map(arg: Map<*, *>) {}
-        fun objects(arg: Map<*, *>) {}
-        fun multiple(int: Int, long: Long, float: Float, string: String, arr: List<*>) {}
+        val calls = mutableListOf<Pair<String, Any?>>()
+
+        fun boolean(arg: Boolean) { calls += "boolean" to arg }
+        fun int(arg: Int) { calls += "int" to arg }
+        fun long(arg: Long) { calls += "long" to arg }
+        fun float(arg: Float) { calls += "float" to arg }
+        fun double(arg: Double) { calls += "double" to arg }
+        fun string(arg: String) { calls += "string" to arg }
+        fun array(arg: List<Any?>) { calls += "array" to arg }
+        fun set(arg: Set<*>) { calls += "set" to arg }
+        fun map(arg: Map<*, *>) { calls += "map" to arg }
+        fun objects(arg: Map<*, *>) { calls += "objects" to arg }
+        fun multiple(int: Int, long: Long, float: Float, string: String, arr: List<*>) {
+            calls += "multiple" to listOf(int, long, float, string, arr)
+        }
     }
 
     @Suppress("unused", "UNUSED_PARAMETER")

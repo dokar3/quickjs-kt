@@ -39,7 +39,6 @@ class EvaluationInterruptTest {
         withContext(Dispatchers.Default) {
             quickJs {
                 evaluationTimeoutMillis = 500
-                // Fast scripts still complete
                 assertEquals(
                     499500,
                     evaluate<Int>("let s = 0; for (let i = 0; i < 1000; i++) s += i; s")
@@ -64,7 +63,6 @@ class EvaluationInterruptTest {
                 }
                 started.await()
                 evalJob.cancel()
-                // Fails if cancellation didn't stop the native evaluation
                 withTimeout(5_000) { evalJob.join() }
                 assertTrue(evalJob.isCancelled)
             } finally {

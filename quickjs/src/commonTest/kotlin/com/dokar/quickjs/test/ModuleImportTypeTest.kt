@@ -10,7 +10,6 @@ import com.dokar.quickjs.moduleLoader
 import com.dokar.quickjs.quickJs
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
-import kotlin.test.assertContains
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -244,20 +243,24 @@ class ModuleImportTypeTest {
     @Test
     fun invalidJsonFailsWithSyntaxErrorAndNotifiesLoadFailed() = runTest {
         val failed = mutableListOf<Pair<String, ModuleImportType>>()
-        val payloads = mapOf(
-            "broken.json" to "{ invalid",
-            "json5.json" to "{ a: 1, }",
-            "nul.json" to "123\u0000garbage",
+        val payloads = linkedMapOf(
+            "broken.json" to ("{ invalid" to "SyntaxError: expecting property name"),
+            "json5.json" to ("{ a: 1, }" to "SyntaxError: expecting property name"),
+            "nul.json" to ("123\u0000garbage" to "SyntaxError: Unexpected NUL character in JSON module 'nul.json'"),
         )
         val loader = moduleLoader {
             load { name, type ->
-                if (type == ModuleImportType.Json) payloads[name]?.let(ModuleContent::Json) else null
+                if (type == ModuleImportType.Json) {
+                    payloads[name]?.first?.let(ModuleContent::Json)
+                } else {
+                    null
+                }
             }
             onLoadFailed { name, type -> failed += name to type }
         }
 
         quickJs(moduleLoader = loader) {
-            for (name in payloads.keys) {
+            for ((name, spec) in payloads) {
                 val error = assertFailsWith<QuickJsException> {
                     evaluate<Any?>(
                         code = "import v from '$name' with { type: 'json' };",
@@ -265,7 +268,7 @@ class ModuleImportTypeTest {
                         asModule = true,
                     )
                 }
-                assertContains(error.message.orEmpty(), "SyntaxError")
+                assertEquals(spec.second, error.message?.substringBefore('\n'))
             }
         }
 
@@ -291,13 +294,19 @@ class ModuleImportTypeTest {
             val badKey = assertFailsWith<QuickJsException> {
                 compile("import x from 'a' with { foo: 'bar' };", asModule = true)
             }
-            assertContains(badKey.message.orEmpty(), "TypeError")
+            assertEquals(
+                "TypeError: import attribute 'foo' is not supported",
+                badKey.message?.substringBefore('\n'),
+            )
 
             for (badType in listOf("xml", "js")) {
                 val err = assertFailsWith<QuickJsException> {
                     evaluate<Any?>("import x from 'a' with { type: '$badType' };", asModule = true)
                 }
-                assertContains(err.message.orEmpty(), "TypeError")
+                assertEquals(
+                    "TypeError: unsupported module type: '$badType'",
+                    err.message?.substringBefore('\n'),
+                )
             }
 
             var dynamicTypeErrors = 0
@@ -314,12 +323,14 @@ class ModuleImportTypeTest {
             assertEquals(2, dynamicTypeErrors)
         }
 
-        // Unsupported attribute keys are also rejected without a ModuleLoader.
         quickJs {
             val err = assertFailsWith<QuickJsException> {
                 compile("import x from 'a' with { foo: 'bar' };", asModule = true)
             }
-            assertContains(err.message.orEmpty(), "TypeError")
+            assertEquals(
+                "TypeError: import attribute 'foo' is not supported",
+                err.message?.substringBefore('\n'),
+            )
         }
 
         assertEquals(0, loads)
@@ -343,11 +354,15 @@ class ModuleImportTypeTest {
 
         quickJs(moduleLoader = loader) {
             for ((spec, _) in cases) {
-                val (name, withClause, _) = spec
+                val (name, withClause, type) = spec
                 val err = assertFailsWith<QuickJsException> {
                     evaluate<Any?>("import v from '$name' $withClause;", asModule = true)
                 }
-                assertContains(err.message.orEmpty(), "TypeError")
+                assertEquals(
+                    "TypeError: Module '$name' was imported as '${type.name.lowercase()}', " +
+                        "but loader returned incompatible content.",
+                    err.message?.substringBefore('\n'),
+                )
             }
         }
 
@@ -464,7 +479,6 @@ class ModuleImportTypeTest {
         }
         assertTrue(recovered)
 
-        // Also verify attribute checking is restored on runtimes without a ModuleLoader.
         quickJs {
             evaluationTimeoutMillis = 50L
             assertFailsWith<QuickJsInterruptedException> {
@@ -475,7 +489,10 @@ class ModuleImportTypeTest {
             val err = assertFailsWith<QuickJsException> {
                 compile("import x from 'a' with { foo: 'bar' };", asModule = true)
             }
-            assertContains(err.message.orEmpty(), "TypeError")
+            assertEquals(
+                "TypeError: import attribute 'foo' is not supported",
+                err.message?.substringBefore('\n'),
+            )
         }
     }
 }

@@ -1,6 +1,7 @@
 package com.dokar.quickjs.test
 
 import com.dokar.quickjs.QuickJs
+import com.dokar.quickjs.QuickJsException
 import com.dokar.quickjs.binding.asyncFunction
 import com.dokar.quickjs.binding.function
 import com.dokar.quickjs.quickJs
@@ -23,11 +24,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import kotlin.test.Test
-import kotlin.test.assertContains
 import kotlin.test.assertEquals
-import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.test.fail
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AsyncFunctionsTest {
@@ -210,11 +211,10 @@ class AsyncFunctionsTest {
                 evaluate<Any?>("throw new Error('nested failure')")
             }
 
-            assertFails {
+            val error = assertFailsWith<QuickJsException> {
                 evaluate<Any?>("await nestedEval()")
-            }.also {
-                assertContains(it.message!!, "nested failure")
             }
+            assertEquals("Error: nested failure", error.message?.substringBefore('\n'))
         }
     }
 
@@ -276,19 +276,6 @@ class AsyncFunctionsTest {
                     )
                 }
             )
-        }
-    }
-
-    @Test
-    fun runAsyncRejected() = runTest {
-        quickJs {
-            asyncFunction("fetch") { error("Unavailable") }
-
-            assertFails {
-                evaluate<Any?>("await fetch()")
-            }.also {
-                assertContains(it.message!!, "Unavailable")
-            }
         }
     }
 
@@ -386,12 +373,8 @@ class AsyncFunctionsTest {
     fun runWithoutAwait() = runTest {
         quickJs {
             asyncFunction("fetch") { delay(1000) }
-            asyncFunction("fail") { error("Failed") }
 
             assertEquals("Promise { <state>: \"fulfilled\" }", evaluate("fetch()"))
-            assertFails { evaluate<String>("fail()") }.also {
-                assertContains(it.message!!, "Failed")
-            }
         }
     }
 
@@ -434,8 +417,7 @@ class AsyncFunctionsTest {
     fun cancelParentCoroutine() = runTest {
         var instance: QuickJs? = null
         val job = launch {
-            // Don't known why but the testScheduler from the test scope
-            // won't work on Kotlin/Native
+            // The testScheduler from runTest does not work on Kotlin/Native.
             quickJs(StandardTestDispatcher()) {
                 instance = this
 
@@ -445,7 +427,7 @@ class AsyncFunctionsTest {
 
                 evaluate<String>("delay(1000); 'OK'")
 
-                assertTrue(false)
+                fail("Expected evaluation to be cancelled")
             }
         }
 

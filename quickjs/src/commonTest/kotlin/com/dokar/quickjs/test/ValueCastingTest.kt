@@ -1,12 +1,12 @@
 package com.dokar.quickjs.test
 
+import com.dokar.quickjs.QuickJsException
 import com.dokar.quickjs.converter.castValueOr
 import kotlin.reflect.KType
 import kotlin.reflect.typeOf
 import kotlin.test.Test
-import kotlin.test.assertContains
 import kotlin.test.assertEquals
-import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
 
 class ValueCastingTest {
     @Test
@@ -26,10 +26,16 @@ class ValueCastingTest {
 
     @Test
     fun longToIntOutOfRange() {
-        assertFails { castValueOrThrow(Int.MIN_VALUE.toLong() - 1, typeOf<Int>()) }
-            .also { assertContains(it.message!!, "value out of range.") }
-        assertFails { castValueOrThrow(Int.MAX_VALUE.toLong() + 1, typeOf<Int>()) }
-            .also { assertContains(it.message!!, "value out of range.") }
+        val belowMin = Int.MIN_VALUE.toLong() - 1
+        assertEquals(
+            "Cannot cast Long($belowMin) to Int: value out of range.",
+            assertFailsWith<QuickJsException> { castValueOrThrow(belowMin, typeOf<Int>()) }.message,
+        )
+        val aboveMax = Int.MAX_VALUE.toLong() + 1
+        assertEquals(
+            "Cannot cast Long($aboveMax) to Int: value out of range.",
+            assertFailsWith<QuickJsException> { castValueOrThrow(aboveMax, typeOf<Int>()) }.message,
+        )
     }
 
     @Test
@@ -39,10 +45,16 @@ class ValueCastingTest {
 
     @Test
     fun longToShortOutOfRange() {
-        assertFails { castValueOrThrow(Short.MIN_VALUE.toLong() - 1, typeOf<Short>()) }
-            .also { assertContains(it.message!!, "value out of range.") }
-        assertFails { castValueOrThrow(Short.MAX_VALUE.toLong() + 1, typeOf<Short>()) }
-            .also { assertContains(it.message!!, "value out of range.") }
+        val belowMin = Short.MIN_VALUE.toLong() - 1
+        assertEquals(
+            "Cannot cast Long($belowMin) to Short: value out of range.",
+            assertFailsWith<QuickJsException> { castValueOrThrow(belowMin, typeOf<Short>()) }.message,
+        )
+        val aboveMax = Short.MAX_VALUE.toLong() + 1
+        assertEquals(
+            "Cannot cast Long($aboveMax) to Short: value out of range.",
+            assertFailsWith<QuickJsException> { castValueOrThrow(aboveMax, typeOf<Short>()) }.message,
+        )
     }
 
     @Test
@@ -52,10 +64,16 @@ class ValueCastingTest {
 
     @Test
     fun longToByteOutOfRange() {
-        assertFails { castValueOrThrow(Byte.MIN_VALUE.toLong() - 1, typeOf<Byte>()) }
-            .also { assertContains(it.message!!, "value out of range.") }
-        assertFails { castValueOrThrow(Byte.MAX_VALUE.toLong() + 1, typeOf<Byte>()) }
-            .also { assertContains(it.message!!, "value out of range.") }
+        val belowMin = Byte.MIN_VALUE.toLong() - 1
+        assertEquals(
+            "Cannot cast Long($belowMin) to Byte: value out of range.",
+            assertFailsWith<QuickJsException> { castValueOrThrow(belowMin, typeOf<Byte>()) }.message,
+        )
+        val aboveMax = Byte.MAX_VALUE.toLong() + 1
+        assertEquals(
+            "Cannot cast Long($aboveMax) to Byte: value out of range.",
+            assertFailsWith<QuickJsException> { castValueOrThrow(aboveMax, typeOf<Byte>()) }.message,
+        )
     }
 
     @Test
@@ -65,11 +83,15 @@ class ValueCastingTest {
 
     @Test
     fun doubleToFloatOutOfRange() {
-        assertFails { castValueOrThrow(Double.MIN_VALUE, typeOf<Float>()) }
-            .also { assertContains(it.message!!, "value out of range.") }
+        assertEquals(
+            "Cannot cast Double(${Double.MIN_VALUE}) to Float: value out of range.",
+            assertFailsWith<QuickJsException> { castValueOrThrow(Double.MIN_VALUE, typeOf<Float>()) }.message,
+        )
         // Note: Float.MAX_VALUE.toDouble() + 1 > Float.MAX_VALUE won't work
-        assertFails { castValueOrThrow(Double.MAX_VALUE, typeOf<Float>()) }
-            .also { assertContains(it.message!!, "value out of range.") }
+        assertEquals(
+            "Cannot cast Double(${Double.MAX_VALUE}) to Float: value out of range.",
+            assertFailsWith<QuickJsException> { castValueOrThrow(Double.MAX_VALUE, typeOf<Float>()) }.message,
+        )
     }
 
     @Test
@@ -77,10 +99,14 @@ class ValueCastingTest {
         assertEquals(0f, castValueOrThrow(0.0, typeOf<Float>()))
         assertEquals(-1.5f, castValueOrThrow(-1.5, typeOf<Float>()))
         assertEquals(-Float.MAX_VALUE, castValueOrThrow(-Float.MAX_VALUE.toDouble(), typeOf<Float>()))
-        assertFails { castValueOrThrow(-Double.MAX_VALUE, typeOf<Float>()) }
-            .also { assertContains(it.message!!, "value out of range.") }
-        assertFails { castValueOrThrow(-Double.MIN_VALUE, typeOf<Float>()) }
-            .also { assertContains(it.message!!, "value out of range.") }
+        assertEquals(
+            "Cannot cast Double(${-Double.MAX_VALUE}) to Float: value out of range.",
+            assertFailsWith<QuickJsException> { castValueOrThrow(-Double.MAX_VALUE, typeOf<Float>()) }.message,
+        )
+        assertEquals(
+            "Cannot cast Double(${-Double.MIN_VALUE}) to Float: value out of range.",
+            assertFailsWith<QuickJsException> { castValueOrThrow(-Double.MIN_VALUE, typeOf<Float>()) }.message,
+        )
     }
 
     @Test
@@ -89,19 +115,29 @@ class ValueCastingTest {
         assertEquals(2147483648L, castValueOrThrow(2147483648.0, typeOf<Long>()))
         assertEquals(9007199254740992L, castValueOrThrow(9007199254740992.0, typeOf<Long>()))
         assertEquals(-1099511627776L, castValueOrThrow(-1099511627776.0, typeOf<Long>()))
-        assertFails { castValueOrThrow(1.5, typeOf<Long>()) }
-            .also { assertContains(it.message!!, "not a whole number.") }
-        assertFails { castValueOrThrow(Double.NaN, typeOf<Long>()) }
-        assertFails { castValueOrThrow(1e19, typeOf<Long>()) }
-            .also { assertContains(it.message!!, "value out of range.") }
-        assertFails { castValueOrThrow(Double.POSITIVE_INFINITY, typeOf<Long>()) }
+        assertEquals(
+            "Cannot cast Double(1.5) to Long: not a whole number.",
+            assertFailsWith<QuickJsException> { castValueOrThrow(1.5, typeOf<Long>()) }.message,
+        )
+        assertEquals(
+            "Cannot cast Double(${Double.NaN}) to Long: not a whole number.",
+            assertFailsWith<QuickJsException> { castValueOrThrow(Double.NaN, typeOf<Long>()) }.message,
+        )
+        assertEquals(
+            "Cannot cast Double(${1e19}) to Long: value out of range.",
+            assertFailsWith<QuickJsException> { castValueOrThrow(1e19, typeOf<Long>()) }.message,
+        )
+        assertEquals(
+            "Cannot cast Double(${Double.POSITIVE_INFINITY}) to Long: value out of range.",
+            assertFailsWith<QuickJsException> { castValueOrThrow(Double.POSITIVE_INFINITY, typeOf<Long>()) }.message,
+        )
     }
 
     @Test
     fun unsupportedCasting() {
-        assertFails { castValueOrThrow("", typeOf<Float>()) }
-        assertFails { castValueOrThrow(1, typeOf<Float>()) }
-        assertFails { castValueOrThrow(1, typeOf<Long>()) }
+        assertFailsWith<IllegalStateException> { castValueOrThrow("", typeOf<Float>()) }
+        assertFailsWith<IllegalStateException> { castValueOrThrow(1, typeOf<Float>()) }
+        assertFailsWith<IllegalStateException> { castValueOrThrow(1, typeOf<Long>()) }
     }
 }
 

@@ -1,6 +1,7 @@
 package com.dokar.quickjs.test
 
 import com.dokar.quickjs.QuickJs
+import com.dokar.quickjs.QuickJsException
 import com.dokar.quickjs.binding.asyncFunction
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -10,10 +11,9 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFails
-import kotlin.test.assertTrue
+import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 
-/** A host function that evaluates on its runtime after the evaluation that called it has ended. */
 class EvaluationAfterItsRequestEndedTest {
     @Test
     fun evaluationOfAHostFunctionIsRefusedOnceItsRequestHasEnded() = runTest {
@@ -23,8 +23,7 @@ class EvaluationAfterItsRequestEndedTest {
         val laterEvaluation = CompletableDeferred<Result<Any?>>()
         try {
             quickJs.asyncFunction("later") {
-                // The end of the request cancels this call. It goes on all the same, as code does
-                // that takes no notice of being cancelled.
+                // Keep running after cancellation to simulate non-cooperative host code.
                 withContext(NonCancellable) {
                     laterStarted.complete(Unit)
                     requestEnded.await()
@@ -35,20 +34,16 @@ class EvaluationAfterItsRequestEndedTest {
                 null
             }
 
-            // The request fails once the host function is under way: a host function that is
-            // cancelled before it has started never runs at all.
             quickJs.asyncFunction("laterHasStarted") { laterStarted.await() }
 
-            assertFails {
+            val requestError = assertFailsWith<QuickJsException> {
                 quickJs.evaluate<Any?>("later(); await laterHasStarted(); throw new Error('the request fails')")
             }
+            assertEquals("Error: the request fails", requestError.message?.substringBefore('\n'))
             requestEnded.complete(Unit)
 
             val later = laterEvaluation.await()
-            assertTrue(
-                later.exceptionOrNull() is CancellationException,
-                "the evaluation of the host function ended with $later",
-            )
+            assertIs<CancellationException>(later.exceptionOrNull())
             assertEquals(false, quickJs.evaluate<Boolean>("globalThis.ranAfterItsRequest === true"))
             assertEquals(2, quickJs.evaluate<Int>("1 + 1"))
         } finally {

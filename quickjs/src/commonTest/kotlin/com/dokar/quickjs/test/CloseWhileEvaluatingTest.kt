@@ -1,4 +1,3 @@
-
 package com.dokar.quickjs.test
 
 import com.dokar.quickjs.QuickJs
@@ -9,7 +8,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -24,7 +22,6 @@ import kotlin.time.Duration.Companion.seconds
 
 // https://github.com/dokar3/quickjs-kt/issues/131
 class CloseWhileEvaluatingTest {
-    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun closeWhileEvaluating() = runTest {
         repeat(REPEAT_COUNT) {
@@ -113,7 +110,6 @@ class CloseWhileEvaluatingTest {
         repeat(REPEAT_COUNT) {
             val quickJs = QuickJs.create(Dispatchers.Default)
             val running = CompletableDeferred<Unit>()
-            // Tells us JavaScript is really running before we close
             quickJs.function("notifyRunning") { running.complete(Unit) }
 
             var evalError: Throwable? = null

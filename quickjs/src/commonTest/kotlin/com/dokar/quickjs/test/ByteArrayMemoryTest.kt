@@ -8,7 +8,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 
-/** Byte arrays handed from Kotlin to JavaScript are held in the runtime's own memory. */
 @OptIn(ExperimentalUnsignedTypes::class)
 class ByteArrayMemoryTest {
     @Test
@@ -17,8 +16,7 @@ class ByteArrayMemoryTest {
             memoryLimit = 8L * 1024 * 1024
             val piece = UByteArray(512 * 1024) { 7u }
             function("piece") { piece }
-            // 64 pieces are 32 MB, four times the limit.
-            assertFailsWith<QuickJsException> {
+            val error = assertFailsWith<QuickJsException> {
                 evaluate<Any?>(
                     """
                     (function () {
@@ -29,6 +27,7 @@ class ByteArrayMemoryTest {
                     """.trimIndent()
                 )
             }
+            assertEquals("InternalError: out of memory", error.message?.substringBefore('\n'))
             assertEquals(2, evaluate<Int>("1 + 1"))
         }
     }

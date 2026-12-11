@@ -1,13 +1,13 @@
 package com.dokar.quickjs.test
 
 import com.dokar.quickjs.QuickJs
+import com.dokar.quickjs.QuickJsException
 import com.dokar.quickjs.binding.function
 import com.dokar.quickjs.quickJs
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
-import kotlin.test.assertContains
 import kotlin.test.assertEquals
-import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
 
 @Suppress("DEPRECATION")
 class ModulesTest {
@@ -95,7 +95,7 @@ class ModulesTest {
             )
             addModule(bytecode)
 
-            assertFails {
+            val error = assertFailsWith<QuickJsException> {
                 evaluate<String>(
                     """
                         import * as hello from "hello";
@@ -103,9 +103,11 @@ class ModulesTest {
                     """.trimIndent(),
                     asModule = true,
                 )
-            }.also {
-                assertContains(it.message!!, "ReferenceError: could not load module 'hello'")
             }
+            assertEquals(
+                "ReferenceError: could not load module 'hello'",
+                error.message?.substringBefore('\n'),
+            )
 
         }
     }

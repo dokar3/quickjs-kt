@@ -7,9 +7,7 @@ import com.dokar.quickjs.moduleLoader
 import com.dokar.quickjs.quickJs
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
-import kotlin.test.assertContains
 import kotlin.test.assertEquals
-import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
@@ -376,7 +374,12 @@ class ModuleLoaderTest {
             }
         }
 
-        assertContains(failure.message.orEmpty(), "app/missing.js")
+        val message = failure.message?.substringBefore('\n')
+        assertTrue(
+            message == "ReferenceError: could not load module 'app/missing.js'" ||
+                message == "could not load module 'app/missing.js'",
+            "Unexpected error message: $message",
+        )
         assertEquals(QuickJsException::class, failure::class)
         assertEquals(listOf("app/missing.js"), failed)
     }
@@ -428,7 +431,12 @@ class ModuleLoaderTest {
                 evaluate<Any?>("import 'expected';", asModule = true)
             }
         }
-        assertContains(mismatch.message.orEmpty(), "expected")
+        val mismatchMessage = mismatch.message?.substringBefore('\n')
+        assertTrue(
+            mismatchMessage == "ReferenceError: Module bytecode name 'actual' does not match 'expected'." ||
+                mismatchMessage == "Module bytecode name 'actual' does not match 'expected'.",
+            "Unexpected error message: $mismatchMessage",
+        )
         assertEquals(listOf("expected"), mismatchFailures)
     }
 
@@ -524,7 +532,7 @@ class ModuleLoaderTest {
         }
 
         assertEquals(QuickJsException::class, failure::class)
-        assertContains(failure.message.orEmpty(), "execution failed")
+        assertEquals("Error: execution failed", failure.message?.substringBefore('\n'))
         assertTrue(failed.isEmpty())
     }
 
@@ -850,7 +858,7 @@ class ModuleLoaderTest {
         }
 
         val failure = quickJs(moduleLoader = loader) {
-            assertFails {
+            assertFailsWith<Exception> {
                 evaluate<Any?>(
                     code = "import 'dependency';",
                     filename = "entry.js",
@@ -859,7 +867,11 @@ class ModuleLoaderTest {
             }
         }
 
-        assertContains(failure.message.orEmpty(), "normalize failed")
+        assertTrue(
+            (failure is IllegalStateException && failure.message == "normalize failed") ||
+                (failure is QuickJsException && failure.message?.substringBefore('\n') == "java.lang.IllegalStateException: normalize failed"),
+            "Unexpected error: $failure",
+        )
         assertEquals(0, loads)
     }
 
@@ -871,15 +883,19 @@ class ModuleLoaderTest {
             onLoadFailed { name, _ -> failed += name }
         }
         val loadError = quickJs(moduleLoader = loadFailure) {
-            assertFails {
+            assertFailsWith<Exception> {
                 evaluate<Any?>("import 'dependency';", asModule = true)
             }
         }
-        assertContains(loadError.message.orEmpty(), "load failed")
+        assertTrue(
+            (loadError is IllegalStateException && loadError.message == "load failed") ||
+                (loadError is QuickJsException && loadError.message?.substringBefore('\n') == "java.lang.IllegalStateException: load failed"),
+            "Unexpected error: $loadError",
+        )
         assertEquals(listOf("dependency"), failed)
 
         val compileError = quickJs(moduleLoader = loadFailure) {
-            assertFails {
+            assertFailsWith<Exception> {
                 compile(
                     "import 'dependency';",
                     filename = "compile-entry",
@@ -887,7 +903,11 @@ class ModuleLoaderTest {
                 )
             }
         }
-        assertContains(compileError.message.orEmpty(), "load failed")
+        assertTrue(
+            (compileError is IllegalStateException && compileError.message == "load failed") ||
+                (compileError is QuickJsException && compileError.message?.substringBefore('\n') == "java.lang.IllegalStateException: load failed"),
+            "Unexpected error: $compileError",
+        )
         assertEquals(listOf("dependency", "dependency"), failed)
 
         val compilationCallbackFailures = mutableListOf<String>()
@@ -897,11 +917,15 @@ class ModuleLoaderTest {
             onLoadFailed { name, _ -> compilationCallbackFailures += name }
         }
         val callbackError = quickJs(moduleLoader = callbackFailure) {
-            assertFails {
+            assertFailsWith<Exception> {
                 evaluate<Any?>("import 'dependency';", asModule = true)
             }
         }
-        assertContains(callbackError.message.orEmpty(), "persistence handoff failed")
+        assertTrue(
+            (callbackError is IllegalStateException && callbackError.message == "persistence handoff failed") ||
+                (callbackError is QuickJsException && callbackError.message?.substringBefore('\n') == "java.lang.IllegalStateException: persistence handoff failed"),
+            "Unexpected error: $callbackError",
+        )
         assertEquals(listOf("dependency"), compilationCallbackFailures)
 
         val quickJsLoadFailure = moduleLoader {
@@ -913,17 +937,28 @@ class ModuleLoaderTest {
             }
         }
         assertEquals(QuickJsException::class, quickJsLoadError::class)
+        assertTrue(
+            quickJsLoadError.message?.substringBefore('\n') in setOf(
+                "custom loader failure",
+                "com.dokar.quickjs.QuickJsException: custom loader failure",
+            ),
+            "Unexpected error: ${quickJsLoadError.message}",
+        )
 
         val failureCallbackError = moduleLoader {
             load { _, _ -> null }
             onLoadFailed { _, _ -> throw IllegalStateException("invalidation handoff failed") }
         }
         val invalidationError = quickJs(moduleLoader = failureCallbackError) {
-            assertFails {
+            assertFailsWith<Exception> {
                 evaluate<Any?>("import 'dependency';", asModule = true)
             }
         }
-        assertContains(invalidationError.message.orEmpty(), "invalidation handoff failed")
+        assertTrue(
+            (invalidationError is IllegalStateException && invalidationError.message == "invalidation handoff failed") ||
+                (invalidationError is QuickJsException && invalidationError.message?.substringBefore('\n') == "java.lang.IllegalStateException: invalidation handoff failed"),
+            "Unexpected error: $invalidationError",
+        )
     }
 
     @Test
