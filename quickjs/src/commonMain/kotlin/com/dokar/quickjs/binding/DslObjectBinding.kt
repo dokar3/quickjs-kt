@@ -1,10 +1,7 @@
 package com.dokar.quickjs.binding
 
 import com.dokar.quickjs.QuickJs
-import com.dokar.quickjs.converter.JS_OBJECT_TYPE
 import com.dokar.quickjs.converter.TypeConverters
-import com.dokar.quickjs.converter.canConvertReturnInternally
-import com.dokar.quickjs.converter.typeOfInstance
 import com.dokar.quickjs.qjsError
 
 internal class DslObjectBinding(
@@ -35,36 +32,13 @@ internal class DslObjectBinding(
     override fun invoke(name: String, args: Array<Any?>): Any? {
         val func = functionsDef[name]
             ?: qjsError("Function '$name' not found on object '${scope.name}'")
-        val result = when (val call = func.call) {
+        return when (val call = func.call) {
             is AsyncFunctionBinding<*> -> quickJs.invokeAsyncFunction(args) {
-                val rawResult = call.invoke(it)
-                // Convert result to JsObject if needed (for custom types with type converters)
-                if (canConvertReturnInternally(rawResult)) {
-                    rawResult
-                } else {
-                    val typeConverters = quickJs.typeConverters
-                    typeConverters.convert<Any?, JsObject>(
-                        source = rawResult,
-                        sourceType = typeOfInstance(typeConverters, rawResult),
-                        targetType = JS_OBJECT_TYPE,
-                    )
-                }
+                adaptedCall(scope.typeConverters) { call.invoke(it) }
             }
-            is FunctionBinding<*> -> call.invoke(args)
+            is FunctionBinding<*> -> adaptedCall(scope.typeConverters) { call.invoke(args) }
             is ObjectBinding -> qjsError("Object cannot be invoked!")
         }
-
-        if (canConvertReturnInternally(result)) {
-            return result
-        }
-
-        // Convert result to JsObject
-        val typeConverters = quickJs.typeConverters
-        return typeConverters.convert<Any?, JsObject>(
-            source = result,
-            sourceType = typeOfInstance(typeConverters, result),
-            targetType = JS_OBJECT_TYPE,
-        )
     }
 }
 

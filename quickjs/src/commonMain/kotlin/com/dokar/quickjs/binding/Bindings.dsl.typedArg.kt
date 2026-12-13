@@ -1,11 +1,7 @@
 package com.dokar.quickjs.binding
 
 import com.dokar.quickjs.QuickJs
-import com.dokar.quickjs.converter.JS_OBJECT_TYPE
 import com.dokar.quickjs.converter.TypeConverters
-import com.dokar.quickjs.converter.canConvertReturnInternally
-import com.dokar.quickjs.converter.castValueOr
-import com.dokar.quickjs.converter.typeOfInstance
 import com.dokar.quickjs.qjsError
 import kotlin.reflect.KType
 import kotlin.reflect.typeOf
@@ -116,13 +112,7 @@ internal fun <T : Any?, R : Any?> callNormalWithTypedArg(
     argType: KType,
     block: (T) -> R
 ): Any? {
-    return callWithTypedArg(
-        name = name,
-        typeConverters = typeConverters,
-        args = args,
-        argType = argType,
-        block
-    )
+    return callWithTypedArg(name, typeConverters, args, argType, block)
 }
 
 @PublishedApi
@@ -133,13 +123,7 @@ internal suspend fun <T : Any?, R : Any?> callSuspendWithTypedArg(
     argType: KType,
     block: suspend (T) -> R
 ): Any? {
-    return callWithTypedArg<T, R>(
-        name = name,
-        typeConverters = typeConverters,
-        args = args,
-        argType = argType,
-        block = { block(it) }
-    )
+    return callWithTypedArg<T, R>(name, typeConverters, args, argType) { block(it) }
 }
 
 private inline fun <T : Any?, R : Any?> callWithTypedArg(
@@ -155,36 +139,11 @@ private inline fun <T : Any?, R : Any?> callWithTypedArg(
         qjsError("Function '$name' requires 1 parameter but ${args.size} were passed.")
     }
 
-    val typedArg = args.first()?.let {
-        // Get the typed argument
-        castValueOr(
-            value = it,
-            expectedType = argType,
-            fallback = { value ->
-                typeConverters.convert<Any?, T>(
-                    source = value,
-                    sourceType = typeOfInstance(typeConverters, it),
-                    targetType = argType,
-                )
-            },
-        )
-    }
-
+    val typedArg = typeConverters.castOrConvert<T?>(args.first(), argType)
     if (typedArg == null && !argType.isMarkedNullable) {
         qjsError("Function '$name' requires 1 non-null parameter but null was passed.")
     }
 
     @Suppress("UNCHECKED_CAST")
-    val result = block(typedArg as T)
-
-    if (canConvertReturnInternally(result)) {
-        return result
-    }
-
-    // Convert result to JsObject
-    return typeConverters.convert<R, Any?>(
-        source = result,
-        sourceType = typeOfInstance(typeConverters, result),
-        targetType = JS_OBJECT_TYPE,
-    )
+    return adaptedCall(typeConverters) { block(typedArg as T) }
 }
