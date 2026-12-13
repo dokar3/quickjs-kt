@@ -21,34 +21,30 @@ internal class TypeConverters {
         return classTypeMap[cls]
     }
 
+    fun <T> castOrConvert(value: Any?, targetType: KType): T {
+        return castValueOr(value, targetType) {
+            convert(it, typeOfInstance(this, it), targetType)
+        }
+    }
+
     @Suppress("UNCHECKED_CAST")
     fun <S : Any?, T : Any?> convert(source: S, sourceType: KType, targetType: KType): T {
         if (sourceType == targetType) {
             return source as T
         }
-        val converter = converters
-            .find {
-                it.sourceType.equalsWithoutNullable(sourceType) &&
-                        it.targetType.equalsWithoutNullable(targetType)
-            }
-                as TypeConverter<S, T>?
+        val converter = findConverter<S, T>(sourceType, targetType)
         if (converter != null) {
             return converter.convertToTarget(source)
         }
-        // Try convertToSource()
-        val backConverter = converters
-            .find {
-                it.sourceType.equalsWithoutNullable(targetType) &&
-                        it.targetType.equalsWithoutNullable(sourceType)
-            }
-                as TypeConverter<T, S>?
-        if (backConverter != null) {
-            val result = backConverter.convertToSource(source)
-            if (result != null) {
-                return result
-            }
-        }
+        findConverter<T, S>(targetType, sourceType)?.convertToSource(source)?.let { return it }
         qjsError("No such type converter to convert '$sourceType' to '$targetType'")
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <S, T> findConverter(source: KType, target: KType): TypeConverter<S, T>? {
+        return converters.find {
+            it.sourceType.equalsWithoutNullable(source) && it.targetType.equalsWithoutNullable(target)
+        } as TypeConverter<S, T>?
     }
 
     private fun KType.equalsWithoutNullable(other: KType): Boolean {

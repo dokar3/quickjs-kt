@@ -2,9 +2,7 @@ package com.dokar.quickjs.binding
 
 import com.dokar.quickjs.QuickJs
 import com.dokar.quickjs.QuickJsException
-import com.dokar.quickjs.converter.castValueOr
 import com.dokar.quickjs.converter.typeOfClass
-import com.dokar.quickjs.converter.typeOfInstance
 import com.dokar.quickjs.qjsError
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.lang.reflect.Field
@@ -77,70 +75,10 @@ fun <T> QuickJs.define(
             val method = methods[name] ?: throw QuickJsException(
                 "Method '$name' not found in instance $instance"
             )
-            return if (method.canBeCalledAsSuspend()) {
-                invokeSuspend(method, args)
-            } else {
-                invokeNormal(method, args)
-            }
-        }
-
-        private fun invokeNormal(method: Method, args: Array<Any?>): Any? {
-            val parameterTypes = method.parameterTypes
-            if (parameterTypes.size != args.size) {
-                qjsError(
-                    "Parameter count mismatched on method '$name', " +
-                            "js: ${args.size}, java: ${parameterTypes.size}"
-                )
-            }
-            val parameters = args
-                .mapIndexed { index, param ->
-                    val targetType = typeOfClass(typeConverters, parameterTypes[index].kotlin)
-                    castValueOr<Any?>(param, targetType) {
-                        typeConverters.convert(
-                            source = it,
-                            sourceType = typeOfInstance(typeConverters, it),
-                            targetType = targetType
-                        )
-                    }
-                }
-                .toTypedArray()
+            val isSuspend = method.canBeCalledAsSuspend()
+            val parameters = convertArguments(method, args, isSuspend)
             try {
-                return method.invoke(instance, *parameters)
-            } catch (e: InvocationTargetException) {
-                throw e.targetException
-            }
-        }
-
-        private fun invokeSuspend(method: Method, args: Array<Any?>): Any? {
-            if (args.size < 2) {
-                qjsError(
-                    "Unexpected internal parameter count: ${args.size}, no promise " +
-                            "handles are provided."
-                )
-            }
-            val funcArgs = args.slice(2..args.lastIndex)
-            val parameterTypes = method.parameterTypes
-            if (parameterTypes.size != funcArgs.size + 1) {
-                qjsError(
-                    "Parameter count mismatched on method '$name', " +
-                            "js: ${funcArgs.size}, java: ${parameterTypes.size - 1}"
-                )
-            }
-            val end = parameterTypes.lastIndex - 1
-            val funcParameterTypes = parameterTypes.slice(0..end)
-            val parameters = funcArgs
-                .mapIndexed { index, param ->
-                    val targetType = typeOfClass(typeConverters, funcParameterTypes[index].kotlin)
-                    castValueOr<Any?>(param, targetType) {
-                        typeConverters.convert(
-                            source = it,
-                            sourceType = typeOfInstance(typeConverters, it),
-                            targetType = targetType
-                        )
-                    }
-                }
-                .toTypedArray()
-            try {
+                if (!isSuspend) return method.invoke(instance, *parameters)
                 invokeAsyncFunction(args) {
                     suspendCancellableCoroutine { continuation ->
                         val ret = method.invoke(instance, *parameters, continuation)
@@ -152,6 +90,34 @@ fun <T> QuickJs.define(
                 return null
             } catch (e: InvocationTargetException) {
                 throw e.targetException
+            }
+        }
+
+        private fun convertArguments(
+            method: Method,
+            args: Array<Any?>,
+            isSuspend: Boolean,
+        ): Array<Any?> {
+            // Suspend calls receive two promise handles and take a trailing Continuation.
+            val offset = if (isSuspend) 2 else 0
+            if (args.size < offset) {
+                qjsError(
+                    "Unexpected internal parameter count: ${args.size}, no promise " +
+                            "handles are provided."
+                )
+            }
+            val parameterTypes = method.parameterTypes
+            val expected = if (isSuspend) parameterTypes.lastIndex else parameterTypes.size
+            val actual = args.size - offset
+            if (actual != expected) {
+                qjsError(
+                    "Parameter count mismatched on method '$name', " +
+                            "js: $actual, java: $expected"
+                )
+            }
+            return Array(actual) { index ->
+                val targetType = typeOfClass(typeConverters, parameterTypes[index].kotlin)
+                typeConverters.castOrConvert<Any?>(args[index + offset], targetType)
             }
         }
     }

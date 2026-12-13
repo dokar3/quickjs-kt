@@ -27,33 +27,13 @@ internal val JS_OBJECT_TYPE: KType = typeOf<JsObject>()
 private val MAP_TYPE: KType = typeOf<Map<*, *>>()
 private val ERROR_TYPE: KType = typeOf<Error>()
 
-@OptIn(ExperimentalContracts::class, ExperimentalUnsignedTypes::class)
+@OptIn(ExperimentalContracts::class)
 @PublishedApi
 internal fun canConvertReturnInternally(instance: Any?): Boolean {
     contract {
         returns(false) implies (instance != null)
     }
-    return when (instance) {
-        null,
-        Unit,
-        is String,
-        is Int,
-        is Long,
-        is Double,
-        is Boolean,
-        is Byte,
-        is Short,
-        is Float,
-        is ByteArray,
-        is UByteArray,
-        is Array<*>,
-        is List<*>,
-        is Set<*>,
-        is JsObject,
-        is Map<*, *>,
-        is Error -> true
-        else -> false
-    }
+    return instance == null || typeOfInstance(instance) != null
 }
 
 @OptIn(ExperimentalUnsignedTypes::class)

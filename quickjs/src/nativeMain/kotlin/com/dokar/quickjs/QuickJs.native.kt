@@ -417,13 +417,7 @@ actual class QuickJs private constructor(
 
     @Throws(QuickJsException::class, CancellationException::class)
     actual suspend inline fun <reified T> evaluate(bytecode: ByteArray): T {
-        return castValueOr(evalInternal(bytecode = bytecode), typeOf<T>()) {
-            typeConverters.convert(
-                source = it,
-                sourceType = typeOfInstance(typeConverters, it),
-                targetType = typeOf<T>()
-            )
-        }
+        return typeConverters.castOrConvert(evalInternal(bytecode = bytecode), typeOf<T>())
     }
 
     @Throws(QuickJsException::class, CancellationException::class)
