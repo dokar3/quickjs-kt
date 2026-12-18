@@ -15,7 +15,12 @@ kotlin {
     }
     jvm()
 
-    mingwX64()
+    mingwX64 {
+        binaries {
+            // Sets stack size to 2 MB for tests
+            getTest("DEBUG").linkerOpts("-Wl,--stack,2097152")
+        }
+    }
     linuxX64()
     linuxArm64()
     macosX64()
