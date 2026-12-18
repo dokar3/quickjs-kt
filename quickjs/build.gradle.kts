@@ -149,6 +149,11 @@ android {
     }
 }
 
+tasks.withType<Test> {
+    // Increase stack size for depth recursion tests
+    jvmArgs("-Xss2m")
+}
+
 afterEvaluate {
     // Disable Android tests
     tasks.matching { it.name == "testDebugUnitTest" }.configureEach {
