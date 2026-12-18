@@ -1,5 +1,6 @@
 package com.dokar.quickjs.test
 
+import com.dokar.quickjs.DEFAULT_MAX_STACK_SIZE
 import com.dokar.quickjs.QuickJsInterruptedException
 import com.dokar.quickjs.quickJs
 import kotlinx.coroutines.test.runTest
@@ -22,15 +23,16 @@ class DefaultStackLimitTest {
     fun defaultIsTheDocumentedLimit() = runTest {
         val byDefault = quickJs { evaluate<Int>(depthScript) }
         val assigned = quickJs {
-            maxStackSize = 256 * 1024L
+            maxStackSize = DEFAULT_MAX_STACK_SIZE
             evaluate<Int>(depthScript)
         }
-        assertTrue(abs(byDefault - assigned) <= 2, "$byDefault by default, $assigned with 256 KB")
+        assertTrue(abs(byDefault - assigned) <= 2, "$byDefault by default, $assigned with ${DEFAULT_MAX_STACK_SIZE} bytes")
     }
 
     @Test
     fun limitDoesNotChangeAfterAnInterruptedEvaluation() = runTest {
         quickJs {
+            maxStackSize = 256 * 1024L
             val before = evaluate<Int>(depthScript)
             evaluationTimeoutMillis = 50
             assertFailsWith<QuickJsInterruptedException> { evaluate<Any?>("for (;;) {}") }

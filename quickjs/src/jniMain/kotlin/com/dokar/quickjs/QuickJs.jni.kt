@@ -252,7 +252,7 @@ actual class QuickJs private constructor(
         }
 
     @Volatile
-    actual var maxStackSize: Long = 256 * 1024L
+    actual var maxStackSize: Long = DEFAULT_MAX_STACK_SIZE
         set(value) {
             jsLock.withLock {
                 ensureNotClosed()
