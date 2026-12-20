@@ -110,13 +110,11 @@ void *qjs_interrupt_install(JSRuntime *rt) {
         return NULL;
     }
     JS_SetInterruptHandler(rt, qjs_interrupt_handler, state);
-    JS_SetRuntimeOpaque(rt, state);
     return state;
 }
 
 void qjs_interrupt_free(JSRuntime *rt, void *state) {
     JS_SetInterruptHandler(rt, NULL, NULL);
-    JS_SetRuntimeOpaque(rt, NULL);
     free(state);
 }
 
@@ -136,20 +134,19 @@ void qjs_interrupt_reset(void *state, int64_t timeout_ms) {
     }
 }
 
-void qjs_set_max_stack_size(JSRuntime *rt, size_t max_stack_size) {
-    QjsInterruptState *state = JS_GetRuntimeOpaque(rt);
+void qjs_set_max_stack_size(JSRuntime *rt, void *state, size_t max_stack_size) {
     if (state != NULL) {
-        state->max_stack_size = max_stack_size;
+        ((QjsInterruptState *) state)->max_stack_size = max_stack_size;
     }
     JS_SetMaxStackSize(rt, qjs_thread_max_stack_size(max_stack_size));
 }
 
-void qjs_update_stack_top(JSRuntime *rt) {
+void qjs_update_stack_top(JSRuntime *rt, void *state) {
     JS_UpdateStackTop(rt);
-    QjsInterruptState *state = JS_GetRuntimeOpaque(rt);
     // The handler limits the stack to make every JS call fail after an interrupt
     if (state != NULL && !qjs_interrupt_fired(state)) {
-        JS_SetMaxStackSize(rt, qjs_thread_max_stack_size(state->max_stack_size));
+        size_t max_stack_size = ((QjsInterruptState *) state)->max_stack_size;
+        JS_SetMaxStackSize(rt, qjs_thread_max_stack_size(max_stack_size));
     }
 }
 

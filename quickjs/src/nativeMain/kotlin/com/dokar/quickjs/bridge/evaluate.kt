@@ -3,6 +3,7 @@ package com.dokar.quickjs.bridge
 import cnames.structs.JSModuleDef
 import com.dokar.quickjs.QuickJsException
 import com.dokar.quickjs.qjsError
+import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.CValue
 import kotlinx.cinterop.CValues
@@ -47,6 +48,7 @@ internal fun CPointer<JSContext>.compile(
     code: String,
     filename: String,
     asModule: Boolean,
+    interruptState: COpaquePointer?,
     insideHostCall: Boolean,
 ): ByteArray {
     var evalFlags = JS_EVAL_FLAG_COMPILE_ONLY or JS_EVAL_FLAG_ASYNC
@@ -54,7 +56,7 @@ internal fun CPointer<JSContext>.compile(
         evalFlags = evalFlags or JS_EVAL_TYPE_MODULE
     }
     val cStr = code.cstr
-    updateStackTopIfNotInHostCall(JS_GetRuntime(this), insideHostCall)
+    updateStackTopIfNotInHostCall(JS_GetRuntime(this), interruptState, insideHostCall)
     val result = qjs_eval(
         ctx = this,
         input = cStr,
@@ -81,10 +83,11 @@ internal fun CPointer<JSContext>.compile(
 @Throws(QuickJsException::class)
 internal fun CPointer<JSContext>.resolveModuleGraph(
     bytecode: ByteArray,
+    interruptState: COpaquePointer?,
     insideHostCall: Boolean,
 ): String = memScoped {
     val buffer = bytecode.toBytecodeBuffer()
-    updateStackTopIfNotInHostCall(JS_GetRuntime(this@resolveModuleGraph), insideHostCall)
+    updateStackTopIfNotInHostCall(JS_GetRuntime(this@resolveModuleGraph), interruptState, insideHostCall)
     val entry = qjs_read_object(
         ctx = this@resolveModuleGraph,
         buf = buffer,
@@ -120,6 +123,7 @@ internal fun CPointer<JSContext>.evaluate(
     code: String,
     filename: String,
     asModule: Boolean,
+    interruptState: COpaquePointer?,
     insideHostCall: Boolean,
 ): JsPromise {
     val context = this@evaluate
@@ -128,7 +132,7 @@ internal fun CPointer<JSContext>.evaluate(
         evalFlags = evalFlags or JS_EVAL_TYPE_MODULE
     }
     val cStr = code.cstr
-    updateStackTopIfNotInHostCall(JS_GetRuntime(context), insideHostCall)
+    updateStackTopIfNotInHostCall(JS_GetRuntime(context), interruptState, insideHostCall)
     val result = qjs_eval(
         ctx = this,
         input = cStr,
@@ -136,19 +140,20 @@ internal fun CPointer<JSContext>.evaluate(
         filename = filename.cstr,
         eval_flags = evalFlags,
     )
-    return handleEvalResult(context, result, insideHostCall)
+    return handleEvalResult(context, result, interruptState, insideHostCall)
 }
 
 @OptIn(ExperimentalForeignApi::class)
 @Throws(QuickJsException::class)
 internal fun CPointer<JSContext>.evaluate(
     bytecode: ByteArray,
+    interruptState: COpaquePointer?,
     insideHostCall: Boolean,
 ): JsPromise = memScoped {
     val context = this@evaluate
 
     val buffer = bytecode.toBytecodeBuffer()
-    updateStackTopIfNotInHostCall(JS_GetRuntime(context), insideHostCall)
+    updateStackTopIfNotInHostCall(JS_GetRuntime(context), interruptState, insideHostCall)
     val jsValue = qjs_read_object(
         ctx = context,
         buf = buffer,
@@ -171,17 +176,18 @@ internal fun CPointer<JSContext>.evaluate(
         ctx = context,
         fun_obj = jsValue,
     )
-    handleEvalResult(context, result, insideHostCall)
+    handleEvalResult(context, result, interruptState, insideHostCall)
 }
 
 @OptIn(ExperimentalForeignApi::class)
 private fun handleEvalResult(
     context: CPointer<JSContext>,
     result: CValue<QJSValue>,
+    interruptState: COpaquePointer?,
     insideHostCall: Boolean,
 ): JsPromise {
     try {
-        updateStackTopIfNotInHostCall(JS_GetRuntime(context), insideHostCall)
+        updateStackTopIfNotInHostCall(JS_GetRuntime(context), interruptState, insideHostCall)
         checkContextException(context)
         val ktValue = result.toKtValue(context)
         if (ktValue !is JsPromise) {
