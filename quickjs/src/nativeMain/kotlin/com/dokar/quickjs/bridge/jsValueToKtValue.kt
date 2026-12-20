@@ -66,6 +66,7 @@ import quickjs.qjs_is_exception
 import quickjs.qjs_is_function
 import quickjs.qjs_is_string
 import quickjs.qjs_json_stringify
+import quickjs.qjs_thread_stack_exhausted
 import quickjs.qjs_to_bool
 import quickjs.qjs_to_c_string_len
 import quickjs.qjs_to_float64
@@ -76,6 +77,9 @@ import quickjs.qjs_write_object
 @OptIn(ExperimentalForeignApi::class)
 internal fun CValue<QJSValue>.toKtValue(context: CPointer<JSContext>): Any? {
     val tag = JsValueGetNormTag(this)
+    if (tag == JS_TAG_OBJECT && qjs_thread_stack_exhausted() == 1) {
+        qjsError("Unable to map objects nested too deeply.")
+    }
     return when {
         tag == JS_TAG_NULL || tag == JS_TAG_UNDEFINED || tag == JS_TAG_UNINITIALIZED -> null
 

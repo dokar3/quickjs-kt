@@ -8,6 +8,7 @@
 #include "log_util.h"
 #include "jni_types_util.h"
 #include "jni_string_util.h"
+#include "quickjs_interrupt.h"
 
 /** Creates a Java string with the shared UTF-8/WTF-8 decoding rules. */
 static jobject to_java_string(JNIEnv *env, const char *str, size_t length) {
@@ -191,8 +192,18 @@ jobjectArray to_java_list(JNIEnv *env, JSContext *context, JSValue value) {
     // Convert items
     for (i = 0; i < len; i++) {
         JSValue val = JS_GetPropertyUint32(context, value, i);
-        jobject item = js_value_to_jobject(env, context, val);
+        jobject item = NULL;
+        if (JS_VALUE_GET_TAG(val) == JS_TAG_OBJECT &&
+            JS_VALUE_GET_PTR(val) == JS_VALUE_GET_PTR(value)) {
+            jni_throw_qjs_exception(env, "Unable to map objects with circular reference.");
+        } else {
+            item = js_value_to_jobject(env, context, val);
+        }
         JS_FreeValue(context, val);
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->DeleteLocalRef(env, list);
+            return NULL;
+        }
         (*env)->CallBooleanMethod(env, list, list_add_method, item);
         (*env)->DeleteLocalRef(env, item);
     }
@@ -519,6 +530,11 @@ jobject js_value_to_jobject(JNIEnv *env, JSContext *context, JSValue value) {
         js_free(context, buffer);
 
         return java_buffer;
+    }
+
+    if (tag == JS_TAG_OBJECT && qjs_thread_stack_exhausted()) {
+        jni_throw_qjs_exception(env, "Unable to map objects nested too deeply.");
+        return NULL;
     }
 
     if (JS_IsArray(context, value)) {

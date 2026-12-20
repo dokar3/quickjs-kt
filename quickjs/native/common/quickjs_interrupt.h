@@ -23,6 +23,9 @@ void qjs_interrupt_request(void *state);
 /* Clear the flags and set the deadline to now + timeout_ms (<= 0 for none). */
 void qjs_interrupt_reset(void *state, int64_t timeout_ms);
 
+/* 1 if native code should stop recursing: the current thread is almost out of stack. */
+int qjs_thread_stack_exhausted(void);
+
 /* Set the max stack size and keep it in the state, limited to the stack the current thread has left. */
 void qjs_set_max_stack_size(JSRuntime *rt, void *state, size_t max_stack_size);
 

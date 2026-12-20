@@ -134,6 +134,13 @@ void qjs_interrupt_reset(void *state, int64_t timeout_ms) {
     }
 }
 
+int qjs_thread_stack_exhausted(void) {
+    uintptr_t low = qjs_thread_stack_low();
+    uintptr_t sp = (uintptr_t) __builtin_frame_address(0);
+    // Half the reserve: native code may use it when the script is at its limit
+    return low != 0 && sp - low < QJS_STACK_RESERVE / 2;
+}
+
 void qjs_set_max_stack_size(JSRuntime *rt, void *state, size_t max_stack_size) {
     if (state != NULL) {
         ((QjsInterruptState *) state)->max_stack_size = max_stack_size;
