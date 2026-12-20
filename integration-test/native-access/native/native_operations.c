@@ -7,6 +7,9 @@
 
 static int cleanup_count;
 
+#define OPAQUE_MARKER 0x5ca1ab1e
+static uint64_t opaque_marker[4];
+
 static JSValue native_sum(JSContext *ctx, JSValueConst this_val, int argc,
                           JSValueConst *argv) {
     int32_t left;
@@ -95,6 +98,44 @@ QUICKJS_NATIVE_OPERATIONS_API int quickjs_native_operations_cleanup_count(void) 
 
 QUICKJS_NATIVE_OPERATIONS_API void quickjs_native_operations_reset_cleanup_count(void) {
     cleanup_count = 0;
+}
+
+QUICKJS_NATIVE_OPERATIONS_API void quickjs_native_operations_set_runtime_opaque(
+        void *runtime_pointer) {
+    for (int i = 0; i < 4; i++) {
+        opaque_marker[i] = OPAQUE_MARKER;
+    }
+    JS_SetRuntimeOpaque(runtime_from_pointer(runtime_pointer), opaque_marker);
+}
+
+QUICKJS_NATIVE_OPERATIONS_API int quickjs_native_operations_runtime_opaque_intact(
+        void *runtime_pointer) {
+    if (JS_GetRuntimeOpaque(runtime_from_pointer(runtime_pointer)) != opaque_marker) {
+        return 0;
+    }
+    for (int i = 0; i < 4; i++) {
+        if (opaque_marker[i] != OPAQUE_MARKER) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+JNIEXPORT void JNICALL
+Java_com_dokar_quickjs_nativeintegration_NativeOperations_nativeSetRuntimeOpaque(
+        JNIEnv *env, jclass clazz, jlong runtime_address) {
+    (void)env;
+    (void)clazz;
+    quickjs_native_operations_set_runtime_opaque((void *)(uintptr_t)runtime_address);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_dokar_quickjs_nativeintegration_NativeOperations_nativeRuntimeOpaqueIntact(
+        JNIEnv *env, jclass clazz, jlong runtime_address) {
+    (void)env;
+    (void)clazz;
+    return quickjs_native_operations_runtime_opaque_intact((void *)(uintptr_t)runtime_address)
+           ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL

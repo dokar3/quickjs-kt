@@ -10,6 +10,8 @@ import nativeoperations.quickjs_native_operations_cleanup_count
 import nativeoperations.quickjs_native_operations_execute
 import nativeoperations.quickjs_native_operations_install
 import nativeoperations.quickjs_native_operations_reset_cleanup_count
+import nativeoperations.quickjs_native_operations_runtime_opaque_intact
+import nativeoperations.quickjs_native_operations_set_runtime_opaque
 import nativeoperations.quickjs_native_operations_uninstall
 
 actual object NativeOperations {
@@ -31,5 +33,13 @@ actual object NativeOperations {
 
     actual fun resetCleanupCount() {
         quickjs_native_operations_reset_cleanup_count()
+    }
+
+    actual fun setRuntimeOpaque(context: QuickJsNativeContext) {
+        quickjs_native_operations_set_runtime_opaque(context.runtime)
+    }
+
+    actual fun runtimeOpaqueIntact(context: QuickJsNativeContext): Boolean {
+        return quickjs_native_operations_runtime_opaque_intact(context.runtime) == 1
     }
 }

@@ -27,6 +27,12 @@ QUICKJS_NATIVE_OPERATIONS_API int quickjs_native_operations_cleanup_count(void);
 
 QUICKJS_NATIVE_OPERATIONS_API void quickjs_native_operations_reset_cleanup_count(void);
 
+/* Stores a marker of the binding in the runtime opaque slot. */
+QUICKJS_NATIVE_OPERATIONS_API void quickjs_native_operations_set_runtime_opaque(void *runtime_pointer);
+
+/* 1 if the runtime opaque slot still holds the unchanged marker. */
+QUICKJS_NATIVE_OPERATIONS_API int quickjs_native_operations_runtime_opaque_intact(void *runtime_pointer);
+
 #ifdef __cplusplus
 }
 #endif

@@ -31,6 +31,20 @@ actual object NativeOperations {
         nativeResetCleanupCount()
     }
 
+    actual fun setRuntimeOpaque(context: QuickJsNativeContext) {
+        nativeSetRuntimeOpaque(context.runtimeAddress)
+    }
+
+    actual fun runtimeOpaqueIntact(context: QuickJsNativeContext): Boolean {
+        return nativeRuntimeOpaqueIntact(context.runtimeAddress)
+    }
+
+    @JvmStatic
+    private external fun nativeSetRuntimeOpaque(runtimeAddress: Long)
+
+    @JvmStatic
+    private external fun nativeRuntimeOpaqueIntact(runtimeAddress: Long): Boolean
+
     @JvmStatic
     private external fun nativeInstall(contextAddress: Long, runtimeAddress: Long)
 

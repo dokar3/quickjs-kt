@@ -45,4 +45,18 @@ class NativeOperationsTest {
         assertEquals(1, NativeOperations.cleanupCount())
         assertTrue(quickJs.isClosed)
     }
+
+    @Test
+    fun runtimeOpaqueStaysWithTheBinding() = runTest {
+        NativeOperations.load()
+        val quickJs = QuickJs.create(Dispatchers.Default)
+        try {
+            quickJs.withNativeContext { NativeOperations.setRuntimeOpaque(it) }
+            quickJs.maxStackSize = 512 * 1024L
+            quickJs.evaluate<Int>("1 + 1")
+            assertTrue(quickJs.withNativeContext { NativeOperations.runtimeOpaqueIntact(it) })
+        } finally {
+            quickJs.close()
+        }
+    }
 }
