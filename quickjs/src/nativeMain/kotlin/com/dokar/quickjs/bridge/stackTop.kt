@@ -3,7 +3,7 @@ package com.dokar.quickjs.bridge
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.ExperimentalForeignApi
 import quickjs.JSRuntime
-import quickjs.JS_UpdateStackTop
+import quickjs.qjs_update_stack_top
 
 /**
  * Updates the stack top, unless [insideHostCall]: the calling script is still on the stack,
@@ -12,6 +12,6 @@ import quickjs.JS_UpdateStackTop
 @OptIn(ExperimentalForeignApi::class)
 internal fun updateStackTopIfNotInHostCall(runtime: CPointer<JSRuntime>?, insideHostCall: Boolean) {
     if (!insideHostCall) {
-        JS_UpdateStackTop(runtime)
+        qjs_update_stack_top(runtime)
     }
 }

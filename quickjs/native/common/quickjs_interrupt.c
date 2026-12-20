@@ -1,8 +1,14 @@
+#ifndef _WIN32
+#define _GNU_SOURCE // pthread_getattr_np()
+#endif
+
 #include <stdlib.h>
+#include <stdint.h>
 
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <pthread.h>
 #include <time.h>
 #endif
 
@@ -14,7 +20,53 @@ typedef struct QjsInterruptState {
     int fired;
     // Monotonic millis, 0 = no deadline
     int64_t deadline_ms;
+    // 0 = no limit
+    size_t max_stack_size;
 } QjsInterruptState;
+
+// Stack left below the limit for what QuickJS doesn't check: host functions,
+// value conversions, and the guard pages of the thread
+#define QJS_STACK_RESERVE (256 * 1024)
+
+/* The lowest address of the current thread's stack, 0 if unknown. */
+static uintptr_t qjs_thread_stack_low(void) {
+    static _Thread_local uintptr_t low = 0;
+    if (low != 0) {
+        return low;
+    }
+#if defined(_WIN32)
+    ULONG_PTR stack_low = 0, stack_high = 0;
+    GetCurrentThreadStackLimits(&stack_low, &stack_high);
+    low = (uintptr_t) stack_low;
+#elif defined(__APPLE__)
+    pthread_t self = pthread_self();
+    low = (uintptr_t) pthread_get_stackaddr_np(self) - pthread_get_stacksize_np(self);
+#else
+    pthread_attr_t attr;
+    if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+        void *addr = NULL;
+        size_t size = 0;
+        if (pthread_attr_getstack(&attr, &addr, &size) == 0) {
+            low = (uintptr_t) addr;
+        }
+        pthread_attr_destroy(&attr);
+    }
+#endif
+    return low;
+}
+
+/* The max stack size, or less if the current thread has less stack left. */
+static size_t qjs_thread_max_stack_size(size_t max_stack_size) {
+    uintptr_t low = qjs_thread_stack_low();
+    uintptr_t sp = (uintptr_t) __builtin_frame_address(0);
+    if (max_stack_size == 0 || low == 0 || sp <= low) {
+        return max_stack_size;
+    }
+    size_t left = sp - low;
+    // 1, not 0: 0 disables the check
+    size_t usable = left > QJS_STACK_RESERVE ? left - QJS_STACK_RESERVE : 1;
+    return usable < max_stack_size ? usable : max_stack_size;
+}
 
 static int64_t qjs_now_ms(void) {
 #ifdef _WIN32
@@ -58,11 +110,13 @@ void *qjs_interrupt_install(JSRuntime *rt) {
         return NULL;
     }
     JS_SetInterruptHandler(rt, qjs_interrupt_handler, state);
+    JS_SetRuntimeOpaque(rt, state);
     return state;
 }
 
 void qjs_interrupt_free(JSRuntime *rt, void *state) {
     JS_SetInterruptHandler(rt, NULL, NULL);
+    JS_SetRuntimeOpaque(rt, NULL);
     free(state);
 }
 
@@ -79,6 +133,23 @@ void qjs_interrupt_reset(void *state, int64_t timeout_ms) {
         __atomic_store_n(&s->deadline_ms, deadline, __ATOMIC_RELEASE);
         __atomic_store_n(&s->requested, 0, __ATOMIC_RELEASE);
         __atomic_store_n(&s->fired, 0, __ATOMIC_RELEASE);
+    }
+}
+
+void qjs_set_max_stack_size(JSRuntime *rt, size_t max_stack_size) {
+    QjsInterruptState *state = JS_GetRuntimeOpaque(rt);
+    if (state != NULL) {
+        state->max_stack_size = max_stack_size;
+    }
+    JS_SetMaxStackSize(rt, qjs_thread_max_stack_size(max_stack_size));
+}
+
+void qjs_update_stack_top(JSRuntime *rt) {
+    JS_UpdateStackTop(rt);
+    QjsInterruptState *state = JS_GetRuntimeOpaque(rt);
+    // The handler limits the stack to make every JS call fail after an interrupt
+    if (state != NULL && !qjs_interrupt_fired(state)) {
+        JS_SetMaxStackSize(rt, qjs_thread_max_stack_size(state->max_stack_size));
     }
 }
 

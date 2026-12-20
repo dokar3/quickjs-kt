@@ -62,7 +62,6 @@ import quickjs.JS_GetRuntime
 import quickjs.JS_NewContext
 import quickjs.JS_NewRuntime
 import quickjs.JS_RunGC
-import quickjs.JS_SetMaxStackSize
 import quickjs.JS_SetMemoryLimit
 import quickjs.JS_UpdateStackTop
 import quickjs.JsException
@@ -83,6 +82,7 @@ import quickjs.qjs_module_loader_resume
 import quickjs.qjs_promise_rejection_tracker_free
 import quickjs.qjs_promise_rejection_tracker_resume
 import quickjs.qjs_promise_rejection_tracker_suspend
+import quickjs.qjs_set_max_stack_size
 import quickjs.quickjs_version
 import kotlin.concurrent.Volatile
 import kotlin.concurrent.atomics.AtomicBoolean
@@ -242,7 +242,7 @@ actual class QuickJs private constructor(
             jsLock.withLock {
                 ensureNotClosed()
                 field = value
-                JS_SetMaxStackSize(runtime, value.toULong())
+                qjs_set_max_stack_size(runtime, value.toULong())
             }
         }
 
@@ -286,8 +286,8 @@ actual class QuickJs private constructor(
     }
 
     init {
-        JS_SetMaxStackSize(runtime, maxStackSize.toULong())
         interruptState = qjs_interrupt_install(runtime)
+        qjs_set_max_stack_size(runtime, maxStackSize.toULong())
         val trackerState = installPromiseRejectionHandler(ref, runtime)
         if (trackerState == null) {
             JS_FreeContext(context)

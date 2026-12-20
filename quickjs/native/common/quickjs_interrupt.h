@@ -23,6 +23,12 @@ void qjs_interrupt_request(void *state);
 /* Clear the flags and set the deadline to now + timeout_ms (<= 0 for none). */
 void qjs_interrupt_reset(void *state, int64_t timeout_ms);
 
+/* Set the max stack size, limited to the stack the current thread has left. */
+void qjs_set_max_stack_size(JSRuntime *rt, size_t max_stack_size);
+
+/* JS_UpdateStackTop(), and limit the max stack size to the stack the current thread has left. */
+void qjs_update_stack_top(JSRuntime *rt);
+
 /* 1 if the handler aborted an evaluation since the last reset. */
 int qjs_interrupt_fired(void *state);
 
