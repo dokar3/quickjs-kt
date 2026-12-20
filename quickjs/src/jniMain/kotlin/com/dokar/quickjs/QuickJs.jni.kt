@@ -684,6 +684,14 @@ actual class QuickJs private constructor(
         }
     }
 
+    private fun pauseInterruptDeadline() = interruptLock.withLock {
+        if (interruptState != 0L) pauseInterruptDeadline(interruptState)
+    }
+
+    private fun resumeInterruptDeadline() = interruptLock.withLock {
+        if (interruptState != 0L) resumeInterruptDeadline(interruptState)
+    }
+
     private fun wasInterruptedLocked(): Boolean =
         interruptState != 0L && wasInterrupted(interruptState)
 
@@ -740,7 +748,13 @@ actual class QuickJs private constructor(
             }
 
             if (!resultPending && !hasActiveJobs) continue
-            runtimeProgress.first { it != observedProgress }
+            // Only time spent running JavaScript counts against evaluationTimeoutMillis
+            if (isRoot) pauseInterruptDeadline()
+            try {
+                runtimeProgress.first { it != observedProgress }
+            } finally {
+                if (isRoot) resumeInterruptDeadline()
+            }
         }
     }
 
@@ -1194,6 +1208,10 @@ actual class QuickJs private constructor(
     private external fun updateStackTopIfNotInHostCall(runtime: Long, globals: Long)
 
     private external fun resetInterrupt(state: Long, timeoutMillis: Long)
+
+    private external fun pauseInterruptDeadline(state: Long)
+
+    private external fun resumeInterruptDeadline(state: Long)
 
     private external fun wasInterrupted(state: Long): Boolean
 

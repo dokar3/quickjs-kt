@@ -480,6 +480,16 @@ Java_com_dokar_quickjs_QuickJs_resetInterrupt(JNIEnv *env, jobject this, jlong s
     qjs_interrupt_reset((void *) state_ptr, timeout_millis);
 }
 
+JNIEXPORT void JNICALL
+Java_com_dokar_quickjs_QuickJs_pauseInterruptDeadline(JNIEnv *env, jobject this, jlong state_ptr) {
+    qjs_interrupt_pause_deadline((void *) state_ptr);
+}
+
+JNIEXPORT void JNICALL
+Java_com_dokar_quickjs_QuickJs_resumeInterruptDeadline(JNIEnv *env, jobject this, jlong state_ptr) {
+    qjs_interrupt_resume_deadline((void *) state_ptr);
+}
+
 /**
  * Whether the interrupt handler aborted an evaluation since the last reset.
  */

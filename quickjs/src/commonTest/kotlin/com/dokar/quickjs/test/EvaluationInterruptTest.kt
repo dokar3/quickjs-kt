@@ -2,6 +2,7 @@ package com.dokar.quickjs.test
 
 import com.dokar.quickjs.QuickJs
 import com.dokar.quickjs.QuickJsInterruptedException
+import com.dokar.quickjs.binding.asyncFunction
 import com.dokar.quickjs.binding.function
 import com.dokar.quickjs.quickJs
 import kotlinx.coroutines.CompletableDeferred
@@ -11,6 +12,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -47,6 +49,20 @@ class EvaluationInterruptTest {
                     evaluate<Unit>("while(true){}", "test.js")
                 }
                 assertEquals(2, evaluate<Int>("1 + 1"))
+            }
+        }
+    }
+
+    @Test
+    fun evaluationTimeoutDoesNotCountAwaitedAsyncFunctions() = runTest {
+        withContext(Dispatchers.Default) {
+            quickJs {
+                evaluationTimeoutMillis = 200
+                asyncFunction("slow") { delay(500); "done" }
+                assertEquals("done", evaluate<String>("await slow(); await slow()"))
+                assertFailsWith<QuickJsInterruptedException> {
+                    evaluate<Unit>("await slow(); while (true) {}")
+                }
             }
         }
     }

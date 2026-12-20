@@ -74,9 +74,11 @@ import quickjs.qjs_interrupt_clear_pending_jobs
 import quickjs.qjs_interrupt_fired
 import quickjs.qjs_interrupt_free
 import quickjs.qjs_interrupt_install
+import quickjs.qjs_interrupt_pause_deadline
 import quickjs.qjs_interrupt_poll
 import quickjs.qjs_interrupt_request
 import quickjs.qjs_interrupt_reset
+import quickjs.qjs_interrupt_resume_deadline
 import quickjs.qjs_module_install_attribute_checker
 import quickjs.qjs_module_loader_free
 import quickjs.qjs_module_loader_resume
@@ -688,6 +690,14 @@ actual class QuickJs private constructor(
         }
     }
 
+    private fun pauseInterruptDeadline() = interruptLock.withLock {
+        interruptState?.let { qjs_interrupt_pause_deadline(it) }
+    }
+
+    private fun resumeInterruptDeadline() = interruptLock.withLock {
+        interruptState?.let { qjs_interrupt_resume_deadline(it) }
+    }
+
     private fun wasInterruptedLocked(): Boolean =
         interruptState?.let { qjs_interrupt_fired(it) != 0 } ?: false
 
@@ -882,7 +892,13 @@ actual class QuickJs private constructor(
             }
 
             if (!resultPending && !hasActiveJobs) continue
-            runtimeProgress.first { it != observedProgress }
+            // Only time spent running JavaScript counts against evaluationTimeoutMillis
+            if (isRoot) pauseInterruptDeadline()
+            try {
+                runtimeProgress.first { it != observedProgress }
+            } finally {
+                if (isRoot) resumeInterruptDeadline()
+            }
         }
     }
 

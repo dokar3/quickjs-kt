@@ -23,6 +23,12 @@ void qjs_interrupt_request(void *state);
 /* Clear the flags and set the deadline to now + timeout_ms (<= 0 for none). */
 void qjs_interrupt_reset(void *state, int64_t timeout_ms);
 
+/* Stop the deadline while no JavaScript runs, keeping the time left. */
+void qjs_interrupt_pause_deadline(void *state);
+
+/* Restart a paused deadline with the time that was left. */
+void qjs_interrupt_resume_deadline(void *state);
+
 /* 1 if the handler aborted an evaluation since the last reset. */
 int qjs_interrupt_fired(void *state);
 
