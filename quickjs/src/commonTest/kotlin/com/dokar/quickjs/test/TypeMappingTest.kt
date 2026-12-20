@@ -290,11 +290,20 @@ class TypeMappingTest {
 
     @Test
     fun jsCircularRefArrays() = runTest {
-        quickJs {
-            val error = assertFailsWith<QuickJsException> {
-                evaluate<Any?>("const array = []; array.push(array); array")
-            }
-            assertEquals("Unable to map objects with circular reference.", error.message?.substringBefore('\n'))
+        val scripts = listOf(
+            "const a = []; a.push(a); a",
+            "const a = []; a.push(a); new Set([a])",
+            "const a = []; a.push(a); new Map([[1, a]])",
+            // toJSON hides the cycle from the JSON.stringify check of objects
+            "const a = []; a.push(a); a.toJSON = () => null; ({ a })",
+        )
+        for (script in scripts) {
+            val error = assertFailsWith<QuickJsException>(script) { quickJs { evaluate<Any?>(script) } }
+            assertEquals(
+                "Unable to map objects with circular reference.",
+                error.message?.substringBefore('\n'),
+                script,
+            )
         }
     }
 

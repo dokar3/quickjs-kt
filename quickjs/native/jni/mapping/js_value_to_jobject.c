@@ -234,12 +234,16 @@ jobject to_java_set(JNIEnv *env, JSContext *context, JSValue set) {
         JSValue key = JS_GetPropertyStr(context, entry, "value");
 
         jobject java_key = js_value_to_jobject(env, context, key);
+        JS_FreeValue(context, key);
+        JS_FreeValue(context, entry);
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->DeleteLocalRef(env, java_set);
+            java_set = NULL;
+            break;
+        }
         // Set.add()
         (*env)->CallBooleanMethod(env, java_set, add_method, java_key);
         (*env)->DeleteLocalRef(env, java_key);
-
-        JS_FreeValue(context, key);
-        JS_FreeValue(context, entry);
     }
 
     JS_FreeValue(context, next_func);
@@ -275,7 +279,20 @@ jobject to_java_map(JNIEnv *env, JSContext *context, JSValue map) {
         JSValue val = JS_GetPropertyUint32(context, entry_value, 1);
 
         jobject java_key = js_value_to_jobject(env, context, key);
-        jobject java_val = js_value_to_jobject(env, context, val);
+        jobject java_val = NULL;
+        if (!(*env)->ExceptionCheck(env)) {
+            java_val = js_value_to_jobject(env, context, val);
+        }
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->DeleteLocalRef(env, java_key);
+            JS_FreeValue(context, key);
+            JS_FreeValue(context, val);
+            JS_FreeValue(context, entry_value);
+            JS_FreeValue(context, entry);
+            (*env)->DeleteLocalRef(env, java_map);
+            java_map = NULL;
+            break;
+        }
         // Map.put(k, v)
         jobject prev = (*env)->CallObjectMethod(env, java_map, put_method, java_key, java_val);
         if (prev != NULL) {
@@ -368,17 +385,6 @@ jobject object_to_java_js_object(JNIEnv *env, JSContext *context, JSValue value)
             java_val = to_java_string(env, function_label, strlen(function_label));
         } else {
             java_val = js_value_to_jobject(env, context, val);
-            jthrowable val_exception = try_catch_java_exceptions(env);
-            if (val_exception != NULL) {
-                (*env)->DeleteLocalRef(env, val_exception);
-                if (java_key != NULL) {
-                    (*env)->DeleteLocalRef(env, java_key);
-                }
-                if (java_val != NULL) {
-                    (*env)->DeleteLocalRef(env, java_val);
-                }
-                goto free_values;
-            }
         }
 
         if (java_val == NULL && (*env)->ExceptionCheck(env)) {
