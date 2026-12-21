@@ -387,7 +387,7 @@ jobject object_to_java_js_object(JNIEnv *env, JSContext *context, JSValue value)
             java_val = js_value_to_jobject(env, context, val);
         }
 
-        if (java_val == NULL && (*env)->ExceptionCheck(env)) {
+        if ((*env)->ExceptionCheck(env)) {
             (*env)->DeleteLocalRef(env, java_key);
             JS_FreeValue(context, key);
             JS_FreeValue(context, val);
