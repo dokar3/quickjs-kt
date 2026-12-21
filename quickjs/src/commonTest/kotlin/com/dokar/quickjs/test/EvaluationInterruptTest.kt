@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.newSingleThreadContext
@@ -91,6 +92,36 @@ class EvaluationInterruptTest {
                 evalJob.cancel()
                 withTimeout(5_000) { evalJob.join() }
                 assertTrue(evalJob.isCancelled)
+            } finally {
+                withContext(thread) {
+                    inner.close()
+                    outer.close()
+                }
+                thread.close()
+            }
+        }
+    }
+
+    @OptIn(DelicateCoroutinesApi::class)
+    @Test
+    fun cancellingCoroutineInterruptsAnotherRuntimeWhileAnUnconfinedAsyncFunctionIsSuspended() = runTest {
+        withContext(Dispatchers.Default) {
+            val thread = newSingleThreadContext("runtimes")
+            val outer = withContext(thread) { QuickJs.create(Dispatchers.Unconfined) }
+            val inner = withContext(thread) { QuickJs.create(thread) }
+            try {
+                inner.evaluationTimeoutMillis = 10_000
+                val started = CompletableDeferred<Unit>()
+                inner.function("started") { started.complete(Unit) }
+                outer.asyncFunction("hang") { awaitCancellation() }
+                outer.asyncFunction("nested") { inner.evaluate<Unit>("started(); while(true){}") }
+                val evalJob = launch(thread) { outer.evaluate<Unit>("hang(); await nested()") }
+                started.await()
+                val cancelJob = launch { evalJob.cancel() }
+                withTimeout(5_000) {
+                    cancelJob.join()
+                    evalJob.join()
+                }
             } finally {
                 withContext(thread) {
                     inner.close()

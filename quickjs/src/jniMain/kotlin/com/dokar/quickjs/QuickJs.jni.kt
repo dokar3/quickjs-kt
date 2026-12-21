@@ -673,7 +673,8 @@ actual class QuickJs private constructor(
         val jobs = jobsLock.withLock {
             asyncJobs.filter { it.session === session && !it.job.isCompleted }.map { it.job }
         }
-        jobs.forEach { it.cancel() }
+        // Newest first: an older job's clean-up may wait for the lock the newest one holds
+        jobs.asReversed().forEach { it.cancel() }
     }
 
     private fun requestInterruptIfOpen() {
