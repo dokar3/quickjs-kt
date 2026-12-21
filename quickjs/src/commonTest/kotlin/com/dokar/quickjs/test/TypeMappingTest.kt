@@ -9,6 +9,7 @@ import com.dokar.quickjs.binding.toJsObject
 import com.dokar.quickjs.quickJs
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -176,6 +177,15 @@ class TypeMappingTest {
     }
 
     @Test
+    fun jsArrayOverTheLengthLimit() = runTest {
+        quickJs {
+            function("take") {}
+            val error = assertFailsWith<QuickJsException> { evaluate<Any?>("take(new Array(16777217))") }
+            assertContains(error.message!!, "Invalid array length: 16777217")
+        }
+    }
+
+    @Test
     fun jsPassesSets() = runTest {
         quickJs {
             var received: Any? = null
@@ -285,6 +295,31 @@ class TypeMappingTest {
 
             val globalThis = evaluate<Map<Any?, Any?>>("globalThis")
             assertEquals("[object global]", globalThis["globalThis"])
+        }
+    }
+
+    @Test
+    fun jsCircularRefCollections() = runTest {
+        quickJs {
+            for (value in listOf(
+                "var v = []; v.push([v]); v",
+                "var v = new Set(); v.add([v]); v",
+                "var v = new Map(); v.set(0, [v]); v",
+                "var v = []; v.push({ inner: new Set([v]) }); v",
+            )) {
+                val error = assertFailsWith<QuickJsException>(value) { evaluate<Any?>(value) }
+                assertContains(error.message!!, "circular reference", message = value)
+            }
+        }
+    }
+
+    @Test
+    fun jsDeepArrays() = runTest {
+        quickJs {
+            function("take") {}
+            evaluate<Any?>("var v = 0; for (let i = 0; i < 128; i++) v = [v]; take(v)")
+            val error = assertFailsWith<QuickJsException> { evaluate<Any?>("take([v])") }
+            assertContains(error.message!!, "nested more than 128 levels deep")
         }
     }
 

@@ -10,6 +10,8 @@ import com.dokar.quickjs.util.isMap
 import com.dokar.quickjs.util.isPromise
 import com.dokar.quickjs.util.isSet
 import com.dokar.quickjs.util.isUint8Array
+import kotlin.native.concurrent.ThreadLocal
+import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.CValue
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -73,8 +75,56 @@ import quickjs.qjs_to_int64
 import quickjs.qjs_value_is_nan
 import quickjs.qjs_write_object
 
+private const val MAX_CONVERSION_DEPTH = 128
+private const val MAX_CONVERTED_ARRAY_LENGTH = 16_777_216L
+
+// The objects being converted on this thread. A getter can start a conversion inside another,
+// so each conversion only looks at the path from where it started.
+@OptIn(ExperimentalForeignApi::class)
+@ThreadLocal
+private val conversionPath = ArrayList<COpaquePointer?>()
+
+@ThreadLocal
+private var conversionStart = 0
+
 @OptIn(ExperimentalForeignApi::class)
 internal fun CValue<QJSValue>.toKtValue(context: CPointer<JSContext>): Any? {
+    val outerStart = conversionStart
+    conversionStart = conversionPath.size
+    try {
+        return toKtValueInside(context)
+    } finally {
+        conversionStart = outerStart
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun CValue<QJSValue>.toKtValueInside(context: CPointer<JSContext>): Any? {
+    if (JsValueGetNormTag(this) != JS_TAG_OBJECT) return convert(context)
+    val path = conversionPath
+    val obj = JsValueGetPtr(this)
+    if ((conversionStart until path.size).any { path[it] == obj }) {
+        circularRefError()
+    }
+    if (path.size >= MAX_CONVERSION_DEPTH) {
+        qjsError("The value is nested more than $MAX_CONVERSION_DEPTH levels deep.")
+    }
+    path.add(obj)
+    try {
+        // Arrays skip convert(): its frame is large enough in a debug build to use up the stack
+        // before the depth limit is reached
+        return if (qjs_is_array(context, this) == 1) {
+            jsArrayToKtList(context, this)
+        } else {
+            convert(context)
+        }
+    } finally {
+        path.removeAt(path.lastIndex)
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun CValue<QJSValue>.convert(context: CPointer<JSContext>): Any? {
     val tag = JsValueGetNormTag(this)
     return when {
         tag == JS_TAG_NULL || tag == JS_TAG_UNDEFINED || tag == JS_TAG_UNINITIALIZED -> null
@@ -89,7 +139,7 @@ internal fun CValue<QJSValue>.toKtValue(context: CPointer<JSContext>): Any? {
 
         tag == JS_TAG_INT -> memScoped {
             val out = alloc<int64_tVar>()
-            qjs_to_int64(context, out.ptr, this@toKtValue)
+            qjs_to_int64(context, out.ptr, this@convert)
             out.value
         }
 
@@ -99,7 +149,7 @@ internal fun CValue<QJSValue>.toKtValue(context: CPointer<JSContext>): Any? {
             } else {
                 memScoped {
                     val out = alloc<double_tVar>()
-                    qjs_to_float64(context, out.ptr, this@toKtValue)
+                    qjs_to_float64(context, out.ptr, this@convert)
                     out.value
                 }
             }
@@ -114,17 +164,13 @@ internal fun CValue<QJSValue>.toKtValue(context: CPointer<JSContext>): Any? {
                 val bufferPtr = qjs_write_object(
                     ctx = context,
                     psize = length.ptr,
-                    obj = this@toKtValue,
+                    obj = this@convert,
                     flags = flags
                 ) ?: qjsError("Cannot write bytecode from the result.")
                 val buffer = bufferPtr.readBytes(length.value.toInt())
                 js_free(ctx = context, ptr = bufferPtr)
                 buffer
             }
-        }
-
-        qjs_is_array(context, this) == 1 -> {
-            jsArrayToKtList(context, this)
         }
 
         qjs_is_error(context, this) == 1 -> {
@@ -270,7 +316,7 @@ private fun jsArrayToKtList(
         checkContextException(context)
         qjsError("Cannot read the length of the array.")
     }
-    if (length.value !in 0..Int.MAX_VALUE) {
+    if (length.value !in 0..MAX_CONVERTED_ARRAY_LENGTH) {
         qjsError("Invalid array length: ${length.value}")
     }
 
@@ -279,7 +325,7 @@ private fun jsArrayToKtList(
             if (this.isTheSameObject(array)) {
                 circularRefError()
             }
-            toKtValue(context)
+            toKtValueInside(context)
         }
     }
 }
@@ -308,7 +354,7 @@ private fun jsSetToKtSet(
                     if (isTheSameObject(set)) {
                         circularRefError()
                     }
-                    result.add(toKtValue(context))
+                    result.add(toKtValueInside(context))
                 }
             } finally {
                 qjs_free_value(context, entry)
@@ -348,7 +394,7 @@ private fun jsMapToKtMap(
                         if (key.isTheSameObject(set) || value.isTheSameObject(set)) {
                             circularRefError()
                         }
-                        result[key.toKtValue(context)] = value.toKtValue(context)
+                        result[key.toKtValueInside(context)] = value.toKtValueInside(context)
                     } finally {
                         freeJsValues(context, value, key)
                     }
@@ -434,7 +480,7 @@ private fun jsObjectToKtJsObject(
                     freeJsValues(context, jsValue)
                     "[Function]"
                 } else {
-                    jsValue.use(context) { toKtValue(context) }
+                    jsValue.use(context) { toKtValueInside(context) }
                 }
                 result[key] = value
             }
