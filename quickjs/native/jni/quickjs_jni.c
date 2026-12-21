@@ -1195,7 +1195,10 @@ Java_com_dokar_quickjs_QuickJs_getEvaluateResult(JNIEnv *env,
 
         // Avoid resetting jni exception to null
         int res_tag = JS_VALUE_GET_TAG(js_result);
-        if (res_tag != JS_TAG_NULL && res_tag != JS_TAG_UNINITIALIZED) {
+        if ((*env)->ExceptionCheck(env)) {
+            // The value could not be converted: the pending exception is the error
+            result = NULL;
+        } else if (res_tag != JS_TAG_NULL && res_tag != JS_TAG_UNINITIALIZED) {
             jthrowable error;
             if ((*env)->IsInstanceOf(env, result, cls_throwable(env))) {
                 error = (jthrowable) result;

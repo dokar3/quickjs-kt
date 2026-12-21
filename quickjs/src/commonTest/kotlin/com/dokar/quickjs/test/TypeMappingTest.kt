@@ -320,6 +320,8 @@ class TypeMappingTest {
             evaluate<Any?>("var v = 0; for (let i = 0; i < 128; i++) v = [v]; take(v)")
             val error = assertFailsWith<QuickJsException> { evaluate<Any?>("take([v])") }
             assertContains(error.message!!, "nested more than 128 levels deep")
+            val thrown = assertFailsWith<QuickJsException> { evaluate<Any?>("throw [v]") }
+            assertContains(thrown.message!!, "nested more than 128 levels deep")
         }
     }
 
