@@ -657,17 +657,27 @@ actual class QuickJs private constructor(
                 }
                 resetInterruptLocked(evaluationTimeoutMillis)
             }
+            val session = EvaluationSession(owner = this, parent = coroutineContext[EvaluationSession])
             // Cancellation alone can't stop busy JavaScript, so hook it up
             // to a native interrupt.
             val interruptOnCancel = Job(coroutineContext.job)
             interruptOnCancel.invokeOnCompletion { cause ->
                 if (cause is CancellationException) {
                     requestInterruptIfOpen()
+                    // An async function may be running a busy script of another instance
+                    cancelAsyncJobsOf(session)
                 }
             }
-            val session = EvaluationSession(owner = this, parent = coroutineContext[EvaluationSession])
             evalInSession(session, isRoot = true, block = block, interruptOnCancel = interruptOnCancel)
         }
+    }
+
+    private fun cancelAsyncJobsOf(session: EvaluationSession) {
+        // Also the ones listed and not started yet
+        val jobs = jobsLock.withLock {
+            asyncJobs.filter { it.session === session && !it.job.isCompleted }.map { it.job }
+        }
+        jobs.forEach { it.cancel() }
     }
 
     private fun requestInterruptIfOpen() {
