@@ -28,6 +28,7 @@ typedef struct QjsInterruptState {
 
 // Minimum stack remaining before nested value conversion aborts, independent of reserved_stack_size.
 // Values sit above measured failure points with headroom for frame variance.
+// Thresholds are measured in https://github.com/dokar3/quickjs-kt/pull/323
 #ifdef QJS_WITH_JNI
 #if defined(__APPLE__) || defined(__ANDROID__)
 // macOS arm64 JVM (16 KB pages): 144 KB passed, 128 KB threw StackOverflowError.
