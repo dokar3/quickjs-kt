@@ -4,6 +4,14 @@ on:
   push:
     branches: [ 'probe/stack-threshold' ]
   workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'Optional PR number to comment results on'
+        required: false
+        type: string
+
+permissions:
+  contents: read
 
 jobs:
   probe:
@@ -18,24 +26,28 @@ jobs:
       matrix:
         include:
           - name: ubuntu-latest
+            artifact: linux_x64
             os: ubuntu-latest
             java_version: '25'
             build_cmd: ./gradlew :quickjs:jvmTest --tests com.dokar.quickjs.test.StackThresholdProbeTest :quickjs:linkDebugTestLinuxX64 --console=plain
             native_cmd: python3 scripts/probe_native.py quickjs/build/bin/linuxX64/debugTest/test.kexe --label linux_x64
 
           - name: windows-latest
+            artifact: windows_x64
             os: windows-latest
             java_version: '25'
             build_cmd: ./gradlew :quickjs:jvmTest --tests com.dokar.quickjs.test.StackThresholdProbeTest :quickjs:linkDebugTestMingwX64 --console=plain
-            native_cmd: (command -v python3 >/dev/null && python3 || python) scripts/probe_native.py quickjs/build/bin/mingwX64/debugTest/test.exe --label windows_x64
+            native_cmd: (command -v python3 >/dev/null && python3 -c "" 2>/dev/null && python3 || python) scripts/probe_native.py quickjs/build/bin/mingwX64/debugTest/test.exe --label windows_x64
 
           - name: macos-latest - macOS
+            artifact: macos_arm64
             os: macos-latest
             java_version: '25'
             build_cmd: ./gradlew :quickjs:jvmTest --tests com.dokar.quickjs.test.StackThresholdProbeTest :quickjs:linkDebugTestMacosArm64 -Pquickjs.targetGroup=macos --console=plain
             native_cmd: python3 scripts/probe_native.py quickjs/build/bin/macosArm64/debugTest/test.kexe --label macos_arm64
 
           - name: macos-latest - iOS Simulator
+            artifact: ios_sim_arm64
             os: macos-latest
             java_version: '17'
             build_cmd: ./gradlew :quickjs:linkDebugTestIosSimulatorArm64 -Pquickjs.targetGroup=ios --console=plain
@@ -46,6 +58,7 @@ jobs:
               python3 scripts/probe_native.py quickjs/build/bin/iosSimulatorArm64/debugTest/test.kexe --label ios_sim_arm64 --simctl-udid "$UDID"
 
           - name: macos-latest - tvOS Simulator
+            artifact: tvos_sim_arm64
             os: macos-latest
             java_version: '17'
             build_cmd: ./gradlew :quickjs:linkDebugTestTvosSimulatorArm64 -Pquickjs.targetGroup=tvos --console=plain
@@ -93,14 +106,115 @@ jobs:
         shell: bash
         run: ${{ matrix.build_cmd }}
 
-      - name: Show JVM probe report
-        if: always() && matrix.java_version == '25'
+      - name: Save JVM probe report
+        if: ${{ !cancelled() && matrix.java_version == '25' }}
         shell: bash
         run: |
-          for f in quickjs/build/test-results/jvmTest/TEST-*StackThresholdProbeTest*.xml; do
-            [ -f "$f" ] && cat "$f"
-          done
+          PY=$(command -v python3 >/dev/null && python3 -c "" 2>/dev/null && echo python3 || echo python)
+          "$PY" - <<'EOF'
+          import glob, xml.etree.ElementTree as ET
+          parts = []
+          for path in sorted(glob.glob("quickjs/build/test-results/jvmTest/TEST-*StackThresholdProbeTest*.xml")):
+              root = ET.parse(path).getroot()
+              out = (root.findtext("system-out") or "").strip()
+              if out:
+                  parts.append(out)
+          if parts:
+              text = "\n\n".join(parts) + "\n"
+              print(text, end="")
+              with open("probe-result.txt", "a", encoding="utf-8") as f:
+                  f.write(text + "\n")
+          EOF
 
       - name: Run native probe
+        if: ${{ !cancelled() }}
         shell: bash
-        run: ${{ matrix.native_cmd }}
+        run: |
+          set -o pipefail
+          (
+            ${{ matrix.native_cmd }}
+          ) 2>&1 | tee -a probe-result.txt
+
+      - name: Upload probe result
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-result-${{ matrix.artifact }}
+          path: probe-result.txt
+          if-no-files-found: warn
+
+  comment:
+    name: comment probe results
+    needs: probe
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Download probe results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: probe-result-*
+          path: probe-results
+
+      - name: Build markdown summary
+        shell: bash
+        run: |
+          python3 - <<'EOF'
+          import os
+          targets = [
+              ("linux_x64", "ubuntu-latest (Linux x64)"),
+              ("windows_x64", "windows-latest (Windows x64)"),
+              ("macos_arm64", "macos-latest (macOS arm64)"),
+              ("ios_sim_arm64", "macos-latest (iOS Simulator arm64)"),
+              ("tvos_sim_arm64", "macos-latest (tvOS Simulator arm64)"),
+          ]
+          run_url = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+          sha = os.environ["GITHUB_SHA"][:7]
+          lines = [
+              f"### Stack Threshold Probe Results (`{sha}`)",
+              "",
+              f"Workflow run: {run_url}",
+              "",
+          ]
+          for key, label in targets:
+              path = os.path.join("probe-results", f"probe-result-{key}", "probe-result.txt")
+              lines.append(f"<details><summary><b>{label}</b></summary>")
+              lines.append("")
+              if os.path.isfile(path):
+                  content = open(path, encoding="utf-8", errors="replace").read().strip()
+                  summary_lines = [ln for ln in content.splitlines() if ln.startswith("SUMMARY_")]
+                  lines.append("```text")
+                  lines.append(content or "(empty output)")
+                  lines.append("```")
+                  if summary_lines:
+                      lines.append("")
+                      lines.append("Summary: " + " | ".join(f"`{s}`" for s in summary_lines))
+              else:
+                  lines.append("_No result artifact uploaded._")
+              lines.append("")
+              lines.append("</details>")
+              lines.append("")
+          text = "\n".join(lines)
+          with open("comment.md", "w", encoding="utf-8") as f:
+              f.write(text)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              f.write(text)
+          EOF
+
+      - name: Post PR comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_PR_NUMBER: ${{ inputs.pr_number }}
+        shell: bash
+        run: |
+          PR_NUMBER="$INPUT_PR_NUMBER"
+          if [ -z "$PR_NUMBER" ]; then
+            PR_NUMBER=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$GITHUB_REF_NAME" --state open --json number --jq '.[0].number // empty')
+          fi
+          if [ -z "$PR_NUMBER" ]; then
+            echo "No open PR found for branch '$GITHUB_REF_NAME' (and no pr_number input provided); skipping PR comment."
+            exit 0
+          fi
+          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file comment.md
