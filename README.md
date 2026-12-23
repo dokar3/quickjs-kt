@@ -514,6 +514,10 @@ You may need these tools to build and run this project:
 - [Ninja](https://ninja-build.org/) The build generator for CMake
 - [Zig](https://ziglang.org/) For cross-compiling the JNI libraries
 
+# Contributing
+
+We welcome contributions from AI agents; please read [CONTRIBUTING.md](CONTRIBUTING.md) before prompting your agents.
+
 # License
 
 ```
