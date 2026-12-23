@@ -2,6 +2,7 @@ package com.dokar.quickjs.bridge
 
 import com.dokar.quickjs.qjsError
 import com.dokar.quickjs.util.allocArrayOf
+import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.CValue
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -18,11 +19,12 @@ import quickjs.qjs_is_exception
 internal fun CPointer<JSContext>.invokeJsFunction(
     func: CValue<QJSValue>,
     args: Array<Any?>,
+    interruptState: COpaquePointer?,
     insideHostCall: Boolean,
 ): Unit = memScoped {
     val context = this@invokeJsFunction
 
-    updateStackTopIfNotInHostCall(JS_GetRuntime(context), insideHostCall)
+    updateStackTopIfNotInHostCall(JS_GetRuntime(context), interruptState, insideHostCall)
 
     val jsArgs = Array(args.size) { JsNull() }
     for (i in jsArgs.indices) {

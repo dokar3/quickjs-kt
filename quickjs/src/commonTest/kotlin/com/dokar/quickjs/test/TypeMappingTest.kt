@@ -289,6 +289,49 @@ class TypeMappingTest {
     }
 
     @Test
+    fun jsCircularRefArrays() = runTest {
+        val scripts = listOf(
+            "const a = []; a.push(a); a",
+            "const a = []; a.push(a); new Set([a])",
+            "const a = []; a.push(a); new Map([[1, a]])",
+            // toJSON hides the cycle from the JSON.stringify check of objects
+            "const a = []; a.push(a); a.toJSON = () => null; ({ a })",
+        )
+        for (script in scripts) {
+            val error = assertFailsWith<QuickJsException>(script) { quickJs { evaluate<Any?>(script) } }
+            assertEquals(
+                "Unable to map objects with circular reference.",
+                error.message?.substringBefore('\n'),
+                script,
+            )
+        }
+    }
+
+    @Test
+    fun jsTooDeeplyNestedArrays() = runTest {
+        val scripts = listOf(
+            "const a = []; a.push([a]); a",
+            "let a = []; for (let i = 0; i < 100000; i++) a = [a]; a",
+            "const a = []; a.push([a]); size(a)",
+            "const a = []; a.push([a]); Promise.reject(a); 1",
+            "const a = []; a.push([a]); (async () => { throw a })(); 1",
+        )
+        for (script in scripts) {
+            val error = assertFailsWith<QuickJsException>(script) {
+                quickJs {
+                    function("size") { it.size }
+                    evaluate<Any?>(script)
+                }
+            }
+            assertEquals(
+                "Unable to map objects nested too deeply.",
+                error.message?.substringBefore('\n'),
+                script,
+            )
+        }
+    }
+
+    @Test
     fun ktCircularRefObjects() = runTest {
         quickJs {
             function("circularRefArray") {

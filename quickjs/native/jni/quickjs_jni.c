@@ -22,7 +22,7 @@
  */
 static void update_stack_top_if_not_in_host_call(JSRuntime *runtime, const Globals *globals) {
     if (!is_in_host_call(globals)) {
-        JS_UpdateStackTop(runtime);
+        qjs_update_stack_top(runtime, globals->interrupt_state);
     }
 }
 
@@ -424,7 +424,7 @@ Java_com_dokar_quickjs_QuickJs_setMaxStackSize(JNIEnv *env, jobject this, jlong 
     if (runtime == NULL || globals == NULL) {
         return;
     }
-    JS_SetMaxStackSize(runtime, byte_count);
+    qjs_set_max_stack_size(runtime, globals->interrupt_state, byte_count);
 }
 
 /**

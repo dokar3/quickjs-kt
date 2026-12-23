@@ -3,6 +3,7 @@ package com.dokar.quickjs.bridge
 import com.dokar.quickjs.QuickJsException
 import com.dokar.quickjs.qjsError
 import com.dokar.quickjs.util.isPromise
+import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.CPointerVar
 import kotlinx.cinterop.CValue
@@ -138,9 +139,10 @@ private fun CValue<QJSValue>.unwrapIfWrapped(context: CPointer<JSContext>): CVal
 @OptIn(ExperimentalForeignApi::class)
 internal fun executePendingJob(
     runtime: CPointer<JSRuntime>,
+    interruptState: COpaquePointer?,
     insideHostCall: Boolean,
 ): ExecuteJobResult = memScoped {
-    updateStackTopIfNotInHostCall(runtime, insideHostCall)
+    updateStackTopIfNotInHostCall(runtime, interruptState, insideHostCall)
     val ctx = alloc<CPointerVar<JSContext>>()
     val ret = JS_ExecutePendingJob(runtime, ctx.ptr)
     if (ret < 0) {

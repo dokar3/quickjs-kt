@@ -8,6 +8,7 @@
 #include "log_util.h"
 #include "jni_types_util.h"
 #include "jni_string_util.h"
+#include "quickjs_interrupt.h"
 
 /** Creates a Java string with the shared UTF-8/WTF-8 decoding rules. */
 static jobject to_java_string(JNIEnv *env, const char *str, size_t length) {
@@ -191,8 +192,18 @@ jobjectArray to_java_list(JNIEnv *env, JSContext *context, JSValue value) {
     // Convert items
     for (i = 0; i < len; i++) {
         JSValue val = JS_GetPropertyUint32(context, value, i);
-        jobject item = js_value_to_jobject(env, context, val);
+        jobject item = NULL;
+        if (JS_VALUE_GET_TAG(val) == JS_TAG_OBJECT &&
+            JS_VALUE_GET_PTR(val) == JS_VALUE_GET_PTR(value)) {
+            jni_throw_qjs_exception(env, "Unable to map objects with circular reference.");
+        } else {
+            item = js_value_to_jobject(env, context, val);
+        }
         JS_FreeValue(context, val);
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->DeleteLocalRef(env, list);
+            return NULL;
+        }
         (*env)->CallBooleanMethod(env, list, list_add_method, item);
         (*env)->DeleteLocalRef(env, item);
     }
@@ -223,12 +234,16 @@ jobject to_java_set(JNIEnv *env, JSContext *context, JSValue set) {
         JSValue key = JS_GetPropertyStr(context, entry, "value");
 
         jobject java_key = js_value_to_jobject(env, context, key);
+        JS_FreeValue(context, key);
+        JS_FreeValue(context, entry);
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->DeleteLocalRef(env, java_set);
+            java_set = NULL;
+            break;
+        }
         // Set.add()
         (*env)->CallBooleanMethod(env, java_set, add_method, java_key);
         (*env)->DeleteLocalRef(env, java_key);
-
-        JS_FreeValue(context, key);
-        JS_FreeValue(context, entry);
     }
 
     JS_FreeValue(context, next_func);
@@ -264,7 +279,20 @@ jobject to_java_map(JNIEnv *env, JSContext *context, JSValue map) {
         JSValue val = JS_GetPropertyUint32(context, entry_value, 1);
 
         jobject java_key = js_value_to_jobject(env, context, key);
-        jobject java_val = js_value_to_jobject(env, context, val);
+        jobject java_val = NULL;
+        if (!(*env)->ExceptionCheck(env)) {
+            java_val = js_value_to_jobject(env, context, val);
+        }
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->DeleteLocalRef(env, java_key);
+            JS_FreeValue(context, key);
+            JS_FreeValue(context, val);
+            JS_FreeValue(context, entry_value);
+            JS_FreeValue(context, entry);
+            (*env)->DeleteLocalRef(env, java_map);
+            java_map = NULL;
+            break;
+        }
         // Map.put(k, v)
         jobject prev = (*env)->CallObjectMethod(env, java_map, put_method, java_key, java_val);
         if (prev != NULL) {
@@ -357,20 +385,9 @@ jobject object_to_java_js_object(JNIEnv *env, JSContext *context, JSValue value)
             java_val = to_java_string(env, function_label, strlen(function_label));
         } else {
             java_val = js_value_to_jobject(env, context, val);
-            jthrowable val_exception = try_catch_java_exceptions(env);
-            if (val_exception != NULL) {
-                (*env)->DeleteLocalRef(env, val_exception);
-                if (java_key != NULL) {
-                    (*env)->DeleteLocalRef(env, java_key);
-                }
-                if (java_val != NULL) {
-                    (*env)->DeleteLocalRef(env, java_val);
-                }
-                goto free_values;
-            }
         }
 
-        if (java_val == NULL && (*env)->ExceptionCheck(env)) {
+        if ((*env)->ExceptionCheck(env)) {
             (*env)->DeleteLocalRef(env, java_key);
             JS_FreeValue(context, key);
             JS_FreeValue(context, val);
@@ -519,6 +536,11 @@ jobject js_value_to_jobject(JNIEnv *env, JSContext *context, JSValue value) {
         js_free(context, buffer);
 
         return java_buffer;
+    }
+
+    if (tag == JS_TAG_OBJECT && qjs_thread_stack_exhausted()) {
+        jni_throw_qjs_exception(env, "Unable to map objects nested too deeply.");
+        return NULL;
     }
 
     if (JS_IsArray(context, value)) {

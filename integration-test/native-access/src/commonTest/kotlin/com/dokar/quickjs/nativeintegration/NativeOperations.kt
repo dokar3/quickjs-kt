@@ -11,4 +11,6 @@ expect object NativeOperations {
     fun uninstall(context: QuickJsNativeContext)
     fun cleanupCount(): Int
     fun resetCleanupCount()
+    fun setRuntimeOpaque(context: QuickJsNativeContext)
+    fun runtimeOpaqueIntact(context: QuickJsNativeContext): Boolean
 }
