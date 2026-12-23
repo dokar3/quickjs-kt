@@ -37,7 +37,9 @@ jobs:
             os: windows-latest
             java_version: '25'
             build_cmd: ./gradlew :quickjs:jvmTest --tests com.dokar.quickjs.test.StackThresholdProbeTest :quickjs:linkDebugTestMingwX64 --console=plain
-            native_cmd: (command -v python3 >/dev/null && python3 -c "" 2>/dev/null && python3 || python) scripts/probe_native.py quickjs/build/bin/mingwX64/debugTest/test.exe --label windows_x64
+            native_cmd: |
+              PY=$(command -v python3 >/dev/null && python3 -c "" 2>/dev/null && echo python3 || echo python)
+              "$PY" scripts/probe_native.py quickjs/build/bin/mingwX64/debugTest/test.exe --label windows_x64
 
           - name: macos-latest - macOS
             artifact: macos_arm64
