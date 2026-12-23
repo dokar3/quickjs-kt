@@ -117,7 +117,7 @@ expect class QuickJs {
 
     /**
      * Reserved stack size for the internal binding calls. Defaults to 128KB.
-     * 
+     *
      * The actual max stack size is close to: min(maxStackSize, stackLeft - reserved)
      */
     var reservedStackSize: Long
@@ -128,12 +128,12 @@ expect class QuickJs {
     val memoryUsage: MemoryUsage
 
     /**
-     * Timeout in milliseconds for a single evaluation, disabled when zero or
-     * negative (the default).
+     * Timeout in milliseconds for each top-level evaluation（binding calls included).
+     * Zero or negative values disable the timeout (default: -1).
      *
-     * An evaluation running past this throws [QuickJsInterruptedException].
-     * Only time spent executing JavaScript counts; to also bound time awaited
-     * in async function bindings, wrap the call in `withTimeout {}`.
+     * QuickJS throws [QuickJsInterruptedException] when it detects an expired
+     * timeout during JavaScript execution. To cancel the wait itself, wrap
+     * [evaluate] in `withTimeout {}`.
      */
     var evaluationTimeoutMillis: Long
 
