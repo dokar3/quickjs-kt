@@ -26,12 +26,12 @@ void qjs_interrupt_reset(void *state, int64_t timeout_ms);
 /* 1 if native code should stop recursing: the current thread is almost out of stack. */
 int qjs_thread_stack_exhausted(void);
 
-/* Set the max and reserved stack sizes in the state, limiting JS stack to what the thread has left minus reserved_stack_size. */
+/* Set the max and reserved stack sizes in the state, and apply the thread-capped limit unless interrupted. */
 void qjs_set_max_stack_size(JSRuntime *rt, void *state,
                             size_t max_stack_size, size_t reserved_stack_size);
 
-/* JS_UpdateStackTop(), and limit the state's max stack size to the stack the current thread has left. */
-void qjs_update_stack_top(JSRuntime *rt, void *state);
+/* Apply state's max stack size capped by the current thread's remaining stack minus reserve, unless interrupted. */
+void qjs_update_stack_limit_if_not_interrupted(JSRuntime *rt, void *state);
 
 /* 1 if the handler aborted an evaluation since the last reset. */
 int qjs_interrupt_fired(void *state);

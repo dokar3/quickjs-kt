@@ -22,7 +22,8 @@
  */
 static void update_stack_top_if_not_in_host_call(JSRuntime *runtime, const Globals *globals) {
     if (!is_in_host_call(globals)) {
-        qjs_update_stack_top(runtime, globals->interrupt_state);
+        JS_UpdateStackTop(runtime);
+        qjs_update_stack_limit_if_not_interrupted(runtime, globals->interrupt_state);
     }
 }
 
