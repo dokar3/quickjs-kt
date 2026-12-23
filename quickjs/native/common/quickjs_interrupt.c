@@ -221,7 +221,7 @@ static char *qjs_abort_module_normalize(JSContext *ctx,
     return NULL;
 }
 
-void qjs_interrupt_clear_pending_jobs(JSRuntime *rt, int64_t max_stack_size) {
+void qjs_interrupt_clear_pending_jobs(JSRuntime *rt, void *state) {
     if (rt == NULL) {
         return;
     }
@@ -238,6 +238,11 @@ void qjs_interrupt_clear_pending_jobs(JSRuntime *rt, int64_t max_stack_size) {
         }
     }
     // Always restore: the interrupt handler may have limited the stack.
-    JS_SetMaxStackSize(rt, max_stack_size > 0 ? (size_t) max_stack_size : 0);
     JS_UpdateStackTop(rt);
+    if (state != NULL) {
+        QjsInterruptState *s = (QjsInterruptState *) state;
+        JS_SetMaxStackSize(rt, qjs_thread_max_stack_size(s->max_stack_size, s->reserved_stack_size));
+    } else {
+        JS_SetMaxStackSize(rt, 0);
+    }
 }

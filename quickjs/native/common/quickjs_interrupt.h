@@ -45,7 +45,7 @@ int qjs_interrupt_check_or_throw(JSContext *ctx, void *state);
 /* Post-callback check: returns result unchanged, or frees it and returns JS_EXCEPTION if an interrupt is due. */
 JSValue qjs_interrupt_check_result(JSContext *ctx, void *state, JSValue result);
 
-/* Drain pending runtime jobs without executing queued JS functions, then restore the max stack size. */
-void qjs_interrupt_clear_pending_jobs(JSRuntime *rt, int64_t max_stack_size);
+/* Drain pending runtime jobs without executing queued JS functions, then restore the thread-capped max stack size from state. */
+void qjs_interrupt_clear_pending_jobs(JSRuntime *rt, void *state);
 
 #endif // QJS_KT_QUICKJS_INTERRUPT_H

@@ -507,15 +507,14 @@ JNIEXPORT void JNICALL
 Java_com_dokar_quickjs_QuickJs_clearPendingJobs(JNIEnv *env,
                                                 jobject this,
                                                 jlong runtime_ptr,
-                                                jlong globals_ptr,
-                                                jlong max_stack_size) {
+                                                jlong globals_ptr) {
     JSRuntime *runtime = runtime_from_ptr(env, runtime_ptr);
     Globals *globals = globals_from_ptr(env, globals_ptr);
     if (runtime == NULL || globals == NULL) {
         return;
     }
     JS_SetHostPromiseRejectionTracker(runtime, NULL, NULL);
-    qjs_interrupt_clear_pending_jobs(runtime, max_stack_size);
+    qjs_interrupt_clear_pending_jobs(runtime, globals->interrupt_state);
     restore_module_loader(runtime, globals);
     if (globals->global_object_refs != NULL && cvector_size(globals->global_object_refs) > 0) {
         JS_SetHostPromiseRejectionTracker(runtime, promise_rejection_handler, globals);
@@ -1194,23 +1193,34 @@ Java_com_dokar_quickjs_QuickJs_getEvaluateResult(JNIEnv *env,
     } else if (state == JS_PROMISE_REJECTED) {
         JSValue js_result = JS_PromiseResult(context, result_promise);
         result = js_value_to_jobject(env, context, js_result);
-
-        // Avoid resetting jni exception to null
-        int res_tag = JS_VALUE_GET_TAG(js_result);
-        if (res_tag != JS_TAG_NULL && res_tag != JS_TAG_UNINITIALIZED) {
-            jthrowable error;
-            if ((*env)->IsInstanceOf(env, result, cls_throwable(env))) {
-                error = (jthrowable) result;
-            } else {
-                const char *str = JS_ToCString(context, js_result);
-                error = new_qjs_exception(env, "%s", str != NULL ? str : "<NULL>");
-                if (str != NULL) {
-                    JS_FreeCString(context, str);
-                }
+        jthrowable conversion_error = try_catch_java_exceptions(env);
+        if (conversion_error != NULL) {
+            JS_FreeValue(context, JS_GetException(context));
+            if (result != NULL) {
+                (*env)->DeleteLocalRef(env, result);
+                result = NULL;
             }
-            // Set exception
             jmethodID set_exception_method = method_quick_js_set_eval_exception(env);
-            (*env)->CallVoidMethod(env, this, set_exception_method, error);
+            (*env)->CallVoidMethod(env, this, set_exception_method, conversion_error);
+            (*env)->DeleteLocalRef(env, conversion_error);
+        } else {
+            // Avoid resetting jni exception to null
+            int res_tag = JS_VALUE_GET_TAG(js_result);
+            if (res_tag != JS_TAG_NULL && res_tag != JS_TAG_UNINITIALIZED) {
+                jthrowable error;
+                if ((*env)->IsInstanceOf(env, result, cls_throwable(env))) {
+                    error = (jthrowable) result;
+                } else {
+                    const char *str = JS_ToCString(context, js_result);
+                    error = new_qjs_exception(env, "%s", str != NULL ? str : "<NULL>");
+                    if (str != NULL) {
+                        JS_FreeCString(context, str);
+                    }
+                }
+                // Set exception
+                jmethodID set_exception_method = method_quick_js_set_eval_exception(env);
+                (*env)->CallVoidMethod(env, this, set_exception_method, error);
+            }
         }
 
         JS_FreeValue(context, js_result);

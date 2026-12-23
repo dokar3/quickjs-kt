@@ -839,7 +839,7 @@ actual class QuickJs private constructor(
      */
     private fun clearInterruptedRuntime() {
         qjs_promise_rejection_tracker_suspend(runtime)
-        qjs_interrupt_clear_pending_jobs(runtime, maxStackSize)
+        qjs_interrupt_clear_pending_jobs(runtime, interruptState)
         qjs_module_loader_resume(runtime, moduleLoaderState)
         qjs_promise_rejection_tracker_resume(runtime, promiseRejectionTrackerState)
     }

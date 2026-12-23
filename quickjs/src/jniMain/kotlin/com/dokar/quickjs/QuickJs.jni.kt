@@ -469,7 +469,7 @@ actual class QuickJs private constructor(
                 if (isClosed) throw CancellationException("Already closed.")
                 // A request made between evaluations may have fired in other JS calls.
                 if (wasInterruptedLocked()) {
-                    clearPendingJobs(runtime, globals, maxStackSize)
+                    clearPendingJobs(runtime, globals)
                 }
                 resetInterruptLocked(evaluationTimeoutMillis)
             }
@@ -591,7 +591,7 @@ actual class QuickJs private constructor(
                                     }
                                 }
                                 if (isRoot && pollInterruptLocked()) {
-                                    clearPendingJobs(runtime, globals, maxStackSize)
+                                    clearPendingJobs(runtime, globals)
                                 }
                             }
                             if (isRoot) {
@@ -1218,7 +1218,6 @@ actual class QuickJs private constructor(
     private external fun clearPendingJobs(
         runtime: Long,
         globals: Long,
-        maxStackSize: Long,
     )
 
     @Throws(QuickJsException::class)
