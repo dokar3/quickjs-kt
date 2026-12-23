@@ -20,3 +20,7 @@
 #### REVIEW
 
 - Reject complex, unreadable patches for cases that are unlikely to occur in practice
+
+#### CONTRIBUTING
+
+Please read [CONTRIBUTING.md](CONTRIBUTING.md)
