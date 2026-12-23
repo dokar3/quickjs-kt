@@ -116,12 +116,9 @@ expect class QuickJs {
     var maxStackSize: Long
 
     /**
-     * Stack size in bytes kept below the current thread's limit for host calls
-     * and guard pages. Defaults to 128KB.
-     *
-     * Must be non-negative. Independent of the native value-conversion stack
-     * cutoff, so lowering it or setting it to zero does not disable deeply
-     * nested conversion checks.
+     * Reserved stack size for the internal binding calls. Defaults to 128KB.
+     * 
+     * The actual max stack size is close to: min(maxStackSize, stackLeft - reserved)
      */
     var reservedStackSize: Long
 
