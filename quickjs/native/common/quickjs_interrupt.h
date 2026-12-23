@@ -26,11 +26,12 @@ void qjs_interrupt_reset(void *state, int64_t timeout_ms);
 /* 1 if native code should stop recursing: the current thread is almost out of stack. */
 int qjs_thread_stack_exhausted(void);
 
-/* Set the max stack size and keep it in the state, limited to the stack the current thread has left. */
-void qjs_set_max_stack_size(JSRuntime *rt, void *state, size_t max_stack_size);
+/* Set the max and reserved stack sizes in the state, and apply the thread-capped limit unless interrupted. */
+void qjs_set_max_stack_size(JSRuntime *rt, void *state,
+                            size_t max_stack_size, size_t reserved_stack_size);
 
-/* JS_UpdateStackTop(), and limit the state's max stack size to the stack the current thread has left. */
-void qjs_update_stack_top(JSRuntime *rt, void *state);
+/* Apply state's max stack size capped by the current thread's remaining stack minus reserve, unless interrupted. */
+void qjs_update_stack_limit_if_not_interrupted(JSRuntime *rt, void *state);
 
 /* 1 if the handler aborted an evaluation since the last reset. */
 int qjs_interrupt_fired(void *state);
@@ -44,7 +45,7 @@ int qjs_interrupt_check_or_throw(JSContext *ctx, void *state);
 /* Post-callback check: returns result unchanged, or frees it and returns JS_EXCEPTION if an interrupt is due. */
 JSValue qjs_interrupt_check_result(JSContext *ctx, void *state, JSValue result);
 
-/* Drain pending runtime jobs without executing queued JS functions, then restore the max stack size. */
-void qjs_interrupt_clear_pending_jobs(JSRuntime *rt, int64_t max_stack_size);
+/* Drain pending runtime jobs without executing queued JS functions, then restore the thread-capped max stack size from state. */
+void qjs_interrupt_clear_pending_jobs(JSRuntime *rt, void *state);
 
 #endif // QJS_KT_QUICKJS_INTERRUPT_H

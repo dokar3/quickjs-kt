@@ -22,11 +22,33 @@ typedef struct QjsInterruptState {
     int64_t deadline_ms;
     // 0 = no limit
     size_t max_stack_size;
+    // Stack kept below the thread limit for host calls and guard pages
+    size_t reserved_stack_size;
 } QjsInterruptState;
 
-// Stack left below the limit for what QuickJS doesn't check: host functions,
-// value conversions, and the guard pages of the thread
-#define QJS_STACK_RESERVE (256 * 1024)
+// Minimum stack remaining before nested value conversion aborts, independent of reserved_stack_size.
+// Values sit above measured failure points with headroom for frame variance.
+// Thresholds are measured in https://github.com/dokar3/quickjs-kt/pull/323
+#ifdef QJS_WITH_JNI
+#if defined(__APPLE__) || defined(__ANDROID__)
+// macOS arm64 JVM (16 KB pages): 144 KB passed, 128 KB threw StackOverflowError.
+#define QJS_EXHAUSTED_STACK_THRESHOLD (192 * 1024)
+#elif defined(_WIN32)
+// Windows x64 JVM: 48 KB passed, 32 KB threw StackOverflowError.
+#define QJS_EXHAUSTED_STACK_THRESHOLD (96 * 1024)
+#else
+// Linux x64 JVM: 112 KB passed, 96 KB threw StackOverflowError.
+#define QJS_EXHAUSTED_STACK_THRESHOLD (160 * 1024)
+#endif
+#else
+#if defined(_WIN32)
+// Windows x64 Native (debug): 48 KB passed, 32 KB overflowed.
+#define QJS_EXHAUSTED_STACK_THRESHOLD (80 * 1024)
+#else
+// Linux x64 (16 KB), macOS arm64 (24 KB), iOS/tvOS sim arm64 (32 KB) Native (debug).
+#define QJS_EXHAUSTED_STACK_THRESHOLD (64 * 1024)
+#endif
+#endif
 
 /* The lowest address of the current thread's stack, 0 if unknown. */
 static uintptr_t qjs_thread_stack_low(void) {
@@ -56,7 +78,7 @@ static uintptr_t qjs_thread_stack_low(void) {
 }
 
 /* The max stack size, or less if the current thread has less stack left. */
-static size_t qjs_thread_max_stack_size(size_t max_stack_size) {
+static size_t qjs_thread_max_stack_size(size_t max_stack_size, size_t reserved_stack_size) {
     uintptr_t low = qjs_thread_stack_low();
     uintptr_t sp = (uintptr_t) __builtin_frame_address(0);
     if (max_stack_size == 0 || low == 0 || sp <= low) {
@@ -64,7 +86,7 @@ static size_t qjs_thread_max_stack_size(size_t max_stack_size) {
     }
     size_t left = sp - low;
     // 1, not 0: 0 disables the check
-    size_t usable = left > QJS_STACK_RESERVE ? left - QJS_STACK_RESERVE : 1;
+    size_t usable = left > reserved_stack_size ? left - reserved_stack_size : 1;
     return usable < max_stack_size ? usable : max_stack_size;
 }
 
@@ -137,24 +159,26 @@ void qjs_interrupt_reset(void *state, int64_t timeout_ms) {
 int qjs_thread_stack_exhausted(void) {
     uintptr_t low = qjs_thread_stack_low();
     uintptr_t sp = (uintptr_t) __builtin_frame_address(0);
-    // Native code may use the rest of the reserve when the script is at its limit.
-    // The JVM needs 128 KB for its guard and shadow pages on macOS arm64.
-    return low != 0 && sp - low < QJS_STACK_RESERVE / 4 * 3;
+    return low != 0 && (sp <= low || sp - low < QJS_EXHAUSTED_STACK_THRESHOLD);
 }
 
-void qjs_set_max_stack_size(JSRuntime *rt, void *state, size_t max_stack_size) {
-    if (state != NULL) {
-        ((QjsInterruptState *) state)->max_stack_size = max_stack_size;
-    }
-    JS_SetMaxStackSize(rt, qjs_thread_max_stack_size(max_stack_size));
-}
-
-void qjs_update_stack_top(JSRuntime *rt, void *state) {
-    JS_UpdateStackTop(rt);
-    // The handler limits the stack to make every JS call fail after an interrupt
+void qjs_update_stack_limit_if_not_interrupted(JSRuntime *rt, void *state) {
+    // The interrupt handler sets the stack limit to 1 to make every JS call fail after an interrupt
     if (state != NULL && !qjs_interrupt_fired(state)) {
-        size_t max_stack_size = ((QjsInterruptState *) state)->max_stack_size;
-        JS_SetMaxStackSize(rt, qjs_thread_max_stack_size(max_stack_size));
+        QjsInterruptState *s = (QjsInterruptState *) state;
+        JS_SetMaxStackSize(rt, qjs_thread_max_stack_size(s->max_stack_size, s->reserved_stack_size));
+    }
+}
+
+void qjs_set_max_stack_size(JSRuntime *rt, void *state,
+                            size_t max_stack_size, size_t reserved_stack_size) {
+    if (state != NULL) {
+        QjsInterruptState *s = (QjsInterruptState *) state;
+        s->max_stack_size = max_stack_size;
+        s->reserved_stack_size = reserved_stack_size;
+        qjs_update_stack_limit_if_not_interrupted(rt, state);
+    } else {
+        JS_SetMaxStackSize(rt, qjs_thread_max_stack_size(max_stack_size, reserved_stack_size));
     }
 }
 
@@ -198,7 +222,7 @@ static char *qjs_abort_module_normalize(JSContext *ctx,
     return NULL;
 }
 
-void qjs_interrupt_clear_pending_jobs(JSRuntime *rt, int64_t max_stack_size) {
+void qjs_interrupt_clear_pending_jobs(JSRuntime *rt, void *state) {
     if (rt == NULL) {
         return;
     }
@@ -215,6 +239,11 @@ void qjs_interrupt_clear_pending_jobs(JSRuntime *rt, int64_t max_stack_size) {
         }
     }
     // Always restore: the interrupt handler may have limited the stack.
-    JS_SetMaxStackSize(rt, max_stack_size > 0 ? (size_t) max_stack_size : 0);
     JS_UpdateStackTop(rt);
+    if (state != NULL) {
+        QjsInterruptState *s = (QjsInterruptState *) state;
+        JS_SetMaxStackSize(rt, qjs_thread_max_stack_size(s->max_stack_size, s->reserved_stack_size));
+    } else {
+        JS_SetMaxStackSize(rt, 0);
+    }
 }

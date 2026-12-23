@@ -242,7 +242,18 @@ actual class QuickJs private constructor(
             jsLock.withLock {
                 ensureNotClosed()
                 field = value
-                qjs_set_max_stack_size(runtime, interruptState, value.toULong())
+                qjs_set_max_stack_size(runtime, interruptState, value.toULong(), reservedStackSize.toULong())
+            }
+        }
+
+    @Volatile
+    actual var reservedStackSize: Long = DEFAULT_RESERVED_STACK_SIZE
+        set(value) {
+            jsLock.withLock {
+                ensureNotClosed()
+                require(value >= 0L) { "reservedStackSize must be non-negative, got $value." }
+                field = value
+                qjs_set_max_stack_size(runtime, interruptState, maxStackSize.toULong(), value.toULong())
             }
         }
 
@@ -287,7 +298,7 @@ actual class QuickJs private constructor(
 
     init {
         interruptState = qjs_interrupt_install(runtime)
-        qjs_set_max_stack_size(runtime, interruptState, maxStackSize.toULong())
+        qjs_set_max_stack_size(runtime, interruptState, maxStackSize.toULong(), reservedStackSize.toULong())
         val trackerState = installPromiseRejectionHandler(ref, runtime)
         if (trackerState == null) {
             JS_FreeContext(context)
@@ -839,7 +850,7 @@ actual class QuickJs private constructor(
      */
     private fun clearInterruptedRuntime() {
         qjs_promise_rejection_tracker_suspend(runtime)
-        qjs_interrupt_clear_pending_jobs(runtime, maxStackSize)
+        qjs_interrupt_clear_pending_jobs(runtime, interruptState)
         qjs_module_loader_resume(runtime, moduleLoaderState)
         qjs_promise_rejection_tracker_resume(runtime, promiseRejectionTrackerState)
     }

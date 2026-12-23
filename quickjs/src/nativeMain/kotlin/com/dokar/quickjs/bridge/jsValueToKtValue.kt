@@ -297,11 +297,18 @@ private fun jsSetToKtSet(
 
     val keysFunc = qjs_get_property_str(context, set, "keys")
     val iterator = qjs_call(context, keysFunc, set, 0, null)
+    if (qjs_is_exception(iterator) == 1) {
+        freeJsValues(context, iterator, keysFunc)
+        checkContextException(context)
+    }
     val nextFunc = qjs_get_property_str(context, iterator, "next")
     try {
         while (true) {
             val entry = qjs_call(context, nextFunc, iterator, 0, null)
             try {
+                if (qjs_is_exception(entry) == 1) {
+                    checkContextException(context)
+                }
                 val isDone = qjs_get_property_str(context, entry, "done").use(context) {
                     qjs_to_bool(context, this) == 1
                 }
@@ -334,11 +341,18 @@ private fun jsMapToKtMap(
 
     val entriesFunc = qjs_get_property_str(context, set, "entries")
     val iterator = qjs_call(context, entriesFunc, set, 0, null)
+    if (qjs_is_exception(iterator) == 1) {
+        freeJsValues(context, iterator, entriesFunc)
+        checkContextException(context)
+    }
     val nextFunc = qjs_get_property_str(context, iterator, "next")
     try {
         while (true) {
             val entry = qjs_call(context, nextFunc, iterator, 0, null)
             try {
+                if (qjs_is_exception(entry) == 1) {
+                    checkContextException(context)
+                }
                 val isDone = qjs_get_property_str(context, entry, "done").use(context) {
                     qjs_to_bool(context, this) == 1
                 }

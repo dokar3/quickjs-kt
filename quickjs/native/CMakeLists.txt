@@ -133,6 +133,7 @@ set(quickjs_sources
 list(APPEND all_sources ${quickjs_sources})
 
 if (BUILD_WITH_JNI)
+    add_compile_definitions(QJS_WITH_JNI)
     # Bridge sources
     file(GLOB_RECURSE bridge_sources CONFIGURE_DEPENDS
             "jni/*.c"

@@ -219,9 +219,21 @@ jobject to_java_set(JNIEnv *env, JSContext *context, JSValue set) {
 
     JSValue keys_func = JS_GetPropertyStr(context, set, "keys");
     JSValue iterator = JS_Call(context, keys_func, set, 0, 0);
+    if (JS_IsException(iterator)) {
+        check_js_context_exception(env, context);
+        JS_FreeValue(context, keys_func);
+        (*env)->DeleteLocalRef(env, java_set);
+        return NULL;
+    }
     JSValue next_func = JS_GetPropertyStr(context, iterator, "next");
     for (;;) {
         JSValue entry = JS_Call(context, next_func, iterator, 0, 0);
+        if (JS_IsException(entry)) {
+            check_js_context_exception(env, context);
+            (*env)->DeleteLocalRef(env, java_set);
+            java_set = NULL;
+            break;
+        }
 
         JSValue done = JS_GetPropertyStr(context, entry, "done");
         int is_done = JS_ToBool(context, done);
@@ -232,8 +244,13 @@ jobject to_java_set(JNIEnv *env, JSContext *context, JSValue set) {
         }
 
         JSValue key = JS_GetPropertyStr(context, entry, "value");
-
-        jobject java_key = js_value_to_jobject(env, context, key);
+        jobject java_key = NULL;
+        if (JS_VALUE_GET_NORM_TAG(key) == JS_TAG_OBJECT &&
+            JS_VALUE_GET_PTR(key) == JS_VALUE_GET_PTR(set)) {
+            jni_throw_qjs_exception(env, "Unable to map objects with circular reference.");
+        } else {
+            java_key = js_value_to_jobject(env, context, key);
+        }
         JS_FreeValue(context, key);
         JS_FreeValue(context, entry);
         if ((*env)->ExceptionCheck(env)) {
@@ -262,9 +279,21 @@ jobject to_java_map(JNIEnv *env, JSContext *context, JSValue map) {
 
     JSValue entries_func = JS_GetPropertyStr(context, map, "entries");
     JSValue iterator = JS_Call(context, entries_func, map, 0, 0);
+    if (JS_IsException(iterator)) {
+        check_js_context_exception(env, context);
+        JS_FreeValue(context, entries_func);
+        (*env)->DeleteLocalRef(env, java_map);
+        return NULL;
+    }
     JSValue next_func = JS_GetPropertyStr(context, iterator, "next");
     for (;;) {
         JSValue entry = JS_Call(context, next_func, iterator, 0, 0);
+        if (JS_IsException(entry)) {
+            check_js_context_exception(env, context);
+            (*env)->DeleteLocalRef(env, java_map);
+            java_map = NULL;
+            break;
+        }
         JSValue done = JS_GetPropertyStr(context, entry, "done");
         int is_done = JS_ToBool(context, done);
         JS_FreeValue(context, done);
@@ -278,10 +307,19 @@ jobject to_java_map(JNIEnv *env, JSContext *context, JSValue map) {
         JSValue key = JS_GetPropertyUint32(context, entry_value, 0);
         JSValue val = JS_GetPropertyUint32(context, entry_value, 1);
 
-        jobject java_key = js_value_to_jobject(env, context, key);
+        jobject java_key = NULL;
         jobject java_val = NULL;
-        if (!(*env)->ExceptionCheck(env)) {
-            java_val = js_value_to_jobject(env, context, val);
+        int self_ref_key = JS_VALUE_GET_NORM_TAG(key) == JS_TAG_OBJECT &&
+                           JS_VALUE_GET_PTR(key) == JS_VALUE_GET_PTR(map);
+        int self_ref_val = JS_VALUE_GET_NORM_TAG(val) == JS_TAG_OBJECT &&
+                           JS_VALUE_GET_PTR(val) == JS_VALUE_GET_PTR(map);
+        if (self_ref_key || self_ref_val) {
+            jni_throw_qjs_exception(env, "Unable to map objects with circular reference.");
+        } else {
+            java_key = js_value_to_jobject(env, context, key);
+            if (!(*env)->ExceptionCheck(env)) {
+                java_val = js_value_to_jobject(env, context, val);
+            }
         }
         if ((*env)->ExceptionCheck(env)) {
             (*env)->DeleteLocalRef(env, java_key);

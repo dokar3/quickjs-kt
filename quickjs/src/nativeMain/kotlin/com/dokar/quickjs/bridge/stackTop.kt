@@ -4,12 +4,13 @@ import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.ExperimentalForeignApi
 import quickjs.JSRuntime
-import quickjs.qjs_update_stack_top
+import quickjs.JS_UpdateStackTop
+import quickjs.qjs_update_stack_limit_if_not_interrupted
 
 /**
- * Updates the stack top, unless [insideHostCall]: the calling script is still on the stack,
- * and moving the top would give that script the whole stack limit again. [interruptState]
- * keeps the max stack size, which is limited to the stack the current thread has left.
+ * Updates the stack top and reapplies the thread-capped stack limit (unless interrupted),
+ * unless [insideHostCall]: the calling script is still on the stack, and moving the top
+ * would give that script the whole stack limit again.
  */
 @OptIn(ExperimentalForeignApi::class)
 internal fun updateStackTopIfNotInHostCall(
@@ -18,6 +19,7 @@ internal fun updateStackTopIfNotInHostCall(
     insideHostCall: Boolean,
 ) {
     if (!insideHostCall) {
-        qjs_update_stack_top(runtime, interruptState)
+        JS_UpdateStackTop(runtime)
+        qjs_update_stack_limit_if_not_interrupted(runtime, interruptState)
     }
 }

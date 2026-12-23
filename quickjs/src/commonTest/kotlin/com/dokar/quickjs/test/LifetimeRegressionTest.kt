@@ -94,6 +94,7 @@ class LifetimeRegressionTest {
                 quickJs.memoryUsage
                 quickJs.memoryLimit = quickJs.memoryLimit
                 quickJs.maxStackSize = quickJs.maxStackSize
+                quickJs.reservedStackSize = quickJs.reservedStackSize
                 quickJs.gc()
                 quickJs.addModule(moduleBytecode)
                 quickJs.addModule(
@@ -393,6 +394,7 @@ class LifetimeRegressionTest {
                     repeat(64) {
                         ignoreClosed { quickJs.memoryLimit = -1L }
                         ignoreClosed { quickJs.maxStackSize = 256 * 1024L }
+                        ignoreClosed { quickJs.reservedStackSize = 128 * 1024L }
                     }
                 },
                 launch(Dispatchers.Default) {

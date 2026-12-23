@@ -1,11 +1,13 @@
 package com.dokar.quickjs.test
 
 import com.dokar.quickjs.DEFAULT_MAX_STACK_SIZE
+import com.dokar.quickjs.DEFAULT_RESERVED_STACK_SIZE
 import com.dokar.quickjs.QuickJsInterruptedException
 import com.dokar.quickjs.quickJs
 import kotlinx.coroutines.test.runTest
 import kotlin.math.abs
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
@@ -27,6 +29,32 @@ class DefaultStackLimitTest {
             evaluate<Int>(depthScript)
         }
         assertTrue(abs(byDefault - assigned) <= 2, "$byDefault by default, $assigned with ${DEFAULT_MAX_STACK_SIZE} bytes")
+    }
+
+    @Test
+    fun defaultReservedStackSizeMatchesExplicitAssignment() = runTest {
+        val byDefault = quickJs {
+            assertEquals(DEFAULT_RESERVED_STACK_SIZE, reservedStackSize)
+            evaluate<Int>(depthScript)
+        }
+        val assigned = quickJs {
+            reservedStackSize = DEFAULT_RESERVED_STACK_SIZE
+            evaluate<Int>(depthScript)
+        }
+        assertTrue(
+            abs(byDefault - assigned) <= 2,
+            "$byDefault by default, $assigned with ${DEFAULT_RESERVED_STACK_SIZE} bytes reserved",
+        )
+    }
+
+    @Test
+    fun negativeReservedStackSizeFails() = runTest {
+        quickJs {
+            assertFailsWith<IllegalArgumentException> {
+                reservedStackSize = -1L
+            }
+            assertEquals(DEFAULT_RESERVED_STACK_SIZE, reservedStackSize)
+        }
     }
 
     @Test
