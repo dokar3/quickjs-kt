@@ -11,6 +11,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlin.coroutines.coroutineContext
 
 internal const val DEFAULT_MAX_STACK_SIZE = 1024 * 1024L
+internal const val DEFAULT_RESERVED_STACK_SIZE = 128 * 1024L
 
 /**
  * DSL for [QuickJs]. The instance will be closed automatically when the [block] is finished.
@@ -113,6 +114,16 @@ expect class QuickJs {
      * Set stack size for the js runtime. Defaults to 1MB.
      */
     var maxStackSize: Long
+
+    /**
+     * Stack size in bytes kept below the current thread's limit for host calls
+     * and guard pages. Defaults to 128KB.
+     *
+     * Must be non-negative. Independent of the native value-conversion stack
+     * cutoff, so lowering it or setting it to zero does not disable deeply
+     * nested conversion checks.
+     */
+    var reservedStackSize: Long
 
     /**
      * The memory usage of the js runtime.

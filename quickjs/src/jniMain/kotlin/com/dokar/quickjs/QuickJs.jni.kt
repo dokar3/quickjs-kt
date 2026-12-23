@@ -257,7 +257,18 @@ actual class QuickJs private constructor(
             jsLock.withLock {
                 ensureNotClosed()
                 field = value
-                setMaxStackSize(runtime, globals, value)
+                setMaxStackSize(runtime, globals, value, reservedStackSize)
+            }
+        }
+
+    @Volatile
+    actual var reservedStackSize: Long = DEFAULT_RESERVED_STACK_SIZE
+        set(value) {
+            jsLock.withLock {
+                ensureNotClosed()
+                require(value >= 0L) { "reservedStackSize must be non-negative, got $value." }
+                field = value
+                setMaxStackSize(runtime, globals, maxStackSize, value)
             }
         }
 
@@ -313,7 +324,7 @@ actual class QuickJs private constructor(
                 preloadedClasses,
                 moduleLoader != null,
             )
-            setMaxStackSize(runtime, globals, maxStackSize)
+            setMaxStackSize(runtime, globals, maxStackSize, reservedStackSize)
         } catch (error: Throwable) {
             close()
             throw error
@@ -1183,7 +1194,12 @@ actual class QuickJs private constructor(
     private external fun setMemoryLimit(runtime: Long, globals: Long, byteCount: Long)
 
     @Throws(QuickJsException::class)
-    private external fun setMaxStackSize(runtime: Long, globals: Long, byteCount: Long)
+    private external fun setMaxStackSize(
+        runtime: Long,
+        globals: Long,
+        byteCount: Long,
+        reservedByteCount: Long,
+    )
 
     private external fun installInterrupt(runtime: Long): Long
 

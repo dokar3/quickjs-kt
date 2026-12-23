@@ -413,18 +413,19 @@ Java_com_dokar_quickjs_QuickJs_setMemoryLimit(JNIEnv *env, jobject this, jlong r
 }
 
 /**
- * Set max stack size for the runtime.
+ * Set max and reserved stack sizes for the runtime.
  */
 JNIEXPORT void JNICALL
 Java_com_dokar_quickjs_QuickJs_setMaxStackSize(JNIEnv *env, jobject this, jlong runtime_ptr,
                                                jlong globals_ptr,
-                                               jlong byte_count) {
+                                               jlong byte_count,
+                                               jlong reserved_byte_count) {
     JSRuntime *runtime = runtime_from_ptr(env, runtime_ptr);
     Globals *globals = globals_from_ptr(env, globals_ptr);
     if (runtime == NULL || globals == NULL) {
         return;
     }
-    qjs_set_max_stack_size(runtime, globals->interrupt_state, byte_count);
+    qjs_set_max_stack_size(runtime, globals->interrupt_state, byte_count, reserved_byte_count);
 }
 
 /**
