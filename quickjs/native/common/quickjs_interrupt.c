@@ -2,6 +2,7 @@
 #define _GNU_SOURCE // pthread_getattr_np()
 #endif
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
 
@@ -10,6 +11,7 @@
 #else
 #include <pthread.h>
 #include <time.h>
+#include <unistd.h>
 #endif
 
 #include "quickjs.h"
@@ -55,6 +57,30 @@ static uintptr_t qjs_thread_stack_low(void) {
     return low;
 }
 
+static size_t qjs_env_kb(const char *name, size_t fallback_bytes) {
+    const char *val = getenv(name);
+    if (val == NULL || val[0] == '\0') {
+        return fallback_bytes;
+    }
+    char *end = NULL;
+    unsigned long kb = strtoul(val, &end, 10);
+    if (end == val) {
+        return fallback_bytes;
+    }
+    return (size_t) kb * 1024;
+}
+
+static size_t qjs_probe_page_size(void) {
+#ifdef _WIN32
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    return (size_t) si.dwPageSize;
+#else
+    long sz = sysconf(_SC_PAGESIZE);
+    return sz > 0 ? (size_t) sz : 0;
+#endif
+}
+
 /* The max stack size, or less if the current thread has less stack left. */
 static size_t qjs_thread_max_stack_size(size_t max_stack_size) {
     uintptr_t low = qjs_thread_stack_low();
@@ -62,9 +88,24 @@ static size_t qjs_thread_max_stack_size(size_t max_stack_size) {
     if (max_stack_size == 0 || low == 0 || sp <= low) {
         return max_stack_size;
     }
+    size_t reserve = qjs_env_kb("QJS_PROBE_RESERVE_KB", QJS_STACK_RESERVE);
     size_t left = sp - low;
     // 1, not 0: 0 disables the check
-    size_t usable = left > QJS_STACK_RESERVE ? left - QJS_STACK_RESERVE : 1;
+    size_t usable = left > reserve ? left - reserve : 1;
+    if (getenv("QJS_PROBE_VERBOSE") != NULL) {
+        static _Thread_local int printed_top = 0;
+        if (!printed_top) {
+            printed_top = 1;
+            fprintf(stderr, "PROBE_TOP page=%zu low=0x%llx sp=0x%llx left=%zu reserve=%zu usable=%zu\n",
+                    qjs_probe_page_size(),
+                    (unsigned long long) low,
+                    (unsigned long long) sp,
+                    left,
+                    reserve,
+                    usable);
+            fflush(stderr);
+        }
+    }
     return usable < max_stack_size ? usable : max_stack_size;
 }
 
@@ -137,9 +178,22 @@ void qjs_interrupt_reset(void *state, int64_t timeout_ms) {
 int qjs_thread_stack_exhausted(void) {
     uintptr_t low = qjs_thread_stack_low();
     uintptr_t sp = (uintptr_t) __builtin_frame_address(0);
-    // Native code may use the rest of the reserve when the script is at its limit.
-    // The JVM needs 128 KB for its guard and shadow pages on macOS arm64.
-    return low != 0 && sp - low < QJS_STACK_RESERVE / 4 * 3;
+    size_t threshold = qjs_env_kb("QJS_PROBE_THRESHOLD_KB", QJS_STACK_RESERVE / 4 * 3);
+    int exhausted = low != 0 && (sp <= low || sp - low < threshold);
+    if (exhausted && getenv("QJS_PROBE_VERBOSE") != NULL) {
+        static _Thread_local int printed = 0;
+        if (!printed) {
+            printed = 1;
+            size_t left = sp > low ? sp - low : 0;
+            fprintf(stderr, "PROBE_EXHAUSTED low=0x%llx sp=0x%llx left=%zu threshold=%zu\n",
+                    (unsigned long long) low,
+                    (unsigned long long) sp,
+                    left,
+                    threshold);
+            fflush(stderr);
+        }
+    }
+    return exhausted;
 }
 
 void qjs_set_max_stack_size(JSRuntime *rt, void *state, size_t max_stack_size) {

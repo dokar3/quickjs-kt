@@ -1,0 +1,106 @@
+name: Probe Stack Thresholds
+
+on:
+  push:
+    branches: [ 'probe/stack-threshold' ]
+  workflow_dispatch:
+
+jobs:
+  probe:
+    name: probe (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    env:
+      ORG_GRADLE_PROJECT_RELEASE_SIGNING_ENABLED: false
+      QJS_PROBE_RUN: '1'
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ubuntu-latest
+            os: ubuntu-latest
+            java_version: '25'
+            build_cmd: ./gradlew :quickjs:jvmTest --tests com.dokar.quickjs.test.StackThresholdProbeTest :quickjs:linkDebugTestLinuxX64 --console=plain
+            native_cmd: python3 scripts/probe_native.py quickjs/build/bin/linuxX64/debugTest/test.kexe --label linux_x64
+
+          - name: windows-latest
+            os: windows-latest
+            java_version: '25'
+            build_cmd: ./gradlew :quickjs:jvmTest --tests com.dokar.quickjs.test.StackThresholdProbeTest :quickjs:linkDebugTestMingwX64 --console=plain
+            native_cmd: (command -v python3 >/dev/null && python3 || python) scripts/probe_native.py quickjs/build/bin/mingwX64/debugTest/test.exe --label windows_x64
+
+          - name: macos-latest - macOS
+            os: macos-latest
+            java_version: '25'
+            build_cmd: ./gradlew :quickjs:jvmTest --tests com.dokar.quickjs.test.StackThresholdProbeTest :quickjs:linkDebugTestMacosArm64 -Pquickjs.targetGroup=macos --console=plain
+            native_cmd: python3 scripts/probe_native.py quickjs/build/bin/macosArm64/debugTest/test.kexe --label macos_arm64
+
+          - name: macos-latest - iOS Simulator
+            os: macos-latest
+            java_version: '17'
+            build_cmd: ./gradlew :quickjs:linkDebugTestIosSimulatorArm64 -Pquickjs.targetGroup=ios --console=plain
+            native_cmd: |
+              UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; ds=[d['udid'] for r,l in json.load(sys.stdin)['devices'].items() if 'iOS' in r for d in l if 'iPhone' in d['name']]; print(ds[0])")
+              xcrun simctl boot "$UDID" || true
+              xcrun simctl bootstatus "$UDID" -b
+              python3 scripts/probe_native.py quickjs/build/bin/iosSimulatorArm64/debugTest/test.kexe --label ios_sim_arm64 --simctl-udid "$UDID"
+
+          - name: macos-latest - tvOS Simulator
+            os: macos-latest
+            java_version: '17'
+            build_cmd: ./gradlew :quickjs:linkDebugTestTvosSimulatorArm64 -Pquickjs.targetGroup=tvos --console=plain
+            native_cmd: |
+              UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; ds=[d['udid'] for r,l in json.load(sys.stdin)['devices'].items() if 'tvOS' in r for d in l if 'Apple TV' in d['name']]; print(ds[0])")
+              xcrun simctl boot "$UDID" || true
+              xcrun simctl bootstatus "$UDID" -b
+              python3 scripts/probe_native.py quickjs/build/bin/tvosSimulatorArm64/debugTest/test.kexe --label tvos_sim_arm64 --simctl-udid "$UDID"
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Setup JDK
+        uses: actions/setup-java@v6
+        with:
+          java-version: ${{ matrix.java_version }}
+          distribution: 'temurin'
+
+      - name: Setup CMake
+        uses: jwlawson/actions-setup-cmake@v2.2
+
+      - name: Setup ninja-build
+        if: matrix.java_version == '25'
+        uses: seanmiddleditch/gha-setup-ninja@master
+
+      - name: Setup Zig
+        if: matrix.java_version == '25'
+        uses: goto-bus-stop/setup-zig@v2
+        with:
+          version: 0.12.0
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Grant execute permission for scripts
+        if: runner.os != 'Windows'
+        run: |
+          chmod +x gradlew
+          chmod +x quickjs/native/cmake/zig-ar.sh
+          chmod +x quickjs/native/cmake/zig-ranlib.sh
+          chmod +x scripts/probe_native.py
+
+      - name: Build and run JVM probe
+        shell: bash
+        run: ${{ matrix.build_cmd }}
+
+      - name: Show JVM probe report
+        if: always() && matrix.java_version == '25'
+        shell: bash
+        run: |
+          for f in quickjs/build/test-results/jvmTest/TEST-*StackThresholdProbeTest*.xml; do
+            [ -f "$f" ] && cat "$f"
+          done
+
+      - name: Run native probe
+        shell: bash
+        run: ${{ matrix.native_cmd }}
